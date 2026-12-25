@@ -45,6 +45,49 @@ struct FCoreChapterOneTactics
     }
 };
 
+struct FCoreChapterOneDefense
+{
+    enum class EShape : uint8_t { Wall, Corner, OpenBox, Ramp, GuardedRamp };
+
+    // The first wall buys time. One roll per response lets a rushed builder
+    // settle for a corner instead of reliably completing the whole sequence.
+    static constexpr EShape Choose(float Health, float Distance, float Height, bool bReload, bool bCrossfire,
+        int32_t Pieces, float CoverOdds, float Roll)
+    {
+        const bool bClose = Distance < 1550.0f;
+        const bool bProtect = Health < 85.0f || bReload || bCrossfire;
+        const float Finish = CoverOdds + (bClose ? 0.1f : 0.0f) + (bProtect ? 0.15f : 0.0f);
+        if (Pieces < 2 || Roll >= Finish)
+        {
+            return EShape::Wall;
+        }
+        const bool bThird = Pieces >= 3 && Roll < Finish * 0.82f;
+        if (bProtect || (bClose && Height < 100.0f && Health < 120.0f))
+        {
+            return bThird ? EShape::OpenBox : EShape::Corner;
+        }
+        if (bClose && !bThird && Height < 100.0f)
+        {
+            return EShape::Corner;
+        }
+        return bThird && (bClose || Height > 150.0f) ? EShape::GuardedRamp : EShape::Ramp;
+    }
+
+    // Negative side is left looking along the snapped grid axis. Keep the rear
+    // free even when the shooter is almost directly in front of the bot.
+    static constexpr bool RightFirst(float X, float Y, float OtherX, float OtherY, int32_t Index)
+    {
+        const float Side = (X < 0 ? -X : X) >= (Y < 0 ? -Y : Y)
+            ? (X >= 0 ? OtherY : -OtherY) : (Y >= 0 ? -OtherX : OtherX);
+        return (Side > -0.05f && Side < 0.05f) ? Index % 2 == 0 : Side > 0.0f;
+    }
+
+    static constexpr bool RampReady(float FromLowEnd, float YawError, float FeetAboveBase, bool bWalking)
+    {
+        return bWalking && FromLowEnd <= 60.0f && YawError <= 40.0f && FeetAboveBase >= -45.0f && FeetAboveBase <= 125.0f;
+    }
+};
+
 struct FCoreChapterOnePosition
 {
     static constexpr bool NeedsCover(float Skill, float Health, float Distance, float SinceHit, float ReloadLeft, float VisibleFor)

@@ -12158,7 +12158,41 @@ bool FCoreAthenaBotController::DefensiveBuilding(float Now, AFortPawn* Threat, c
     TArray<FCoreAthenaBotBuildDescriptor> Descriptors;
     Descriptors.Add(Template);
     bool bClimb = false;
-    if (bUnderFire && !bHeadingForSafeZone && FMath::FRand() < Skills.CoverOdds)
+    if (bUnderFire && !bHeadingForSafeZone && Manager->UseChapterOneDecisions())
+    {
+        // A second opponent only influences the layout if we actually saw them.
+        // Work in the same grid frame as StartBuildingQueue, including diagonal shots.
+        using EShape = FCoreChapterOneDefense::EShape;
+        const FVector Front = Direction2D(Location, ThreatLocation);
+        const bool bSecond = HasTargetInSight() && CurrentTarget.Get() && CurrentTarget.Get() != Threat
+            && LastSeenTarget.Get() == CurrentTarget.Get() && Now - LastTargetInSightTime <= 0.5f;
+        const FVector Other = bSecond ? Direction2D(Location, LastSeenTargetLocation) : Front;
+        const bool bCrossfire = bSecond && (Front | Other) < 0.7f;
+        const int32_t Material = static_cast<int32_t>(Algo::MaxElement(Materials) - Materials);
+        const int32_t Pieces = Materials[Material] / FMath::Max(1, BuildingPieceCostOf(Material));
+        const EShape Shape = FCoreChapterOneDefense::Choose(Pawn->GetHealth() + Pawn->GetShield(), Distance,
+            ThreatLocation.Z - Location.Z, ReloadIndex >= 0 || ReloadUntil > Now, bCrossfire, Pieces, Skills.CoverOdds, FMath::FRand());
+        if (Shape == EShape::Corner || Shape == EShape::OpenBox || Shape == EShape::GuardedRamp)
+        {
+            const bool bRight = FCoreChapterOneDefense::RightFirst(Front.X, Front.Y, Other.X, Other.Y, BotIndex);
+            const auto Right = ECoreOrientedConstructionBuildingType::WallRight;
+            const auto Left = ECoreOrientedConstructionBuildingType::WallLeft;
+            Descriptors.Add({ { 0, 0, 0 }, bRight ? Right : Left });
+            Kind = L"a corner";
+            if (Shape == EShape::OpenBox)
+            {
+                Descriptors.Add({ { 0, 0, 0 }, bRight ? Left : Right });
+                Kind = L"an open box";
+            }
+        }
+        if (Shape == EShape::Ramp || Shape == EShape::GuardedRamp)
+        {
+            Descriptors.Add({ { 0, 0, 0 }, ECoreOrientedConstructionBuildingType::RampForward });
+            bClimb = true;
+            Kind = Shape == EShape::Ramp ? L"a wall and a ramp" : L"a corner and a ramp";
+        }
+    }
+    else if (bUnderFire && !bHeadingForSafeZone && FMath::FRand() < Skills.CoverOdds)
     {
         const bool bLow = Pawn->GetHealth() + Pawn->GetShield() < 75.0f;
         Descriptors.Reset();
@@ -12532,10 +12566,15 @@ bool FCoreAthenaBotController::Bunker(float Now, AFortPawn* Threat, bool bUnknow
         { { 0, 0, 0 }, ECoreOrientedConstructionBuildingType::WallForward },
         { { 0, 0, 0 }, ECoreOrientedConstructionBuildingType::WallLeft },
         { { 0, 0, 0 }, ECoreOrientedConstructionBuildingType::WallRight },
-        { { 0, 0, 0 }, ECoreOrientedConstructionBuildingType::WallBack },
     };
-    // Keep the shared cell clear for both pawns. A ramp inside can split the interaction.
-    const bool bRamp = !bRescue && FMath::FRand() < Skills.OddsToBuildForwardRamp;
+    // The backport cannot edit an exit. Leave the rear edge open and the floor
+    // clear while healing or helping a teammate. Counter-ramps belong in combat.
+    const bool bOpen = Manager->UseChapterOneDecisions();
+    if (!bOpen)
+    {
+        Descriptors.Add({ { 0, 0, 0 }, ECoreOrientedConstructionBuildingType::WallBack });
+    }
+    const bool bRamp = !bOpen && !bRescue && FMath::FRand() < Skills.OddsToBuildForwardRamp;
     const bool bRoof = bRescue || FMath::FRand() < Skills.OddsToUseRoofBuilding;
     if (bRamp)
     {
@@ -12723,12 +12762,19 @@ bool FCoreAthenaBotController::TickBuildingQueue(float Now)
             return false;
         }
     }
-    GridAxis(BuildQueue.Forward, ForwardX, ForwardY);
-    FaceTowards(Location + FVector(static_cast<float>(ForwardX), static_cast<float>(ForwardY), 0.0f) * 500.0f, Now, 0.5f);
+    const FCoreAthenaBotBuildDescriptor& Upcoming = BuildQueue.Descriptors[NextBuildPiece];
+    const bool bAdaptiveBuild = Manager->UseChapterOneDecisions();
+    GridAxis(BuildQueue.Forward + (bAdaptiveBuild ? PieceAxisOffset(Upcoming.BuildingType) : 0), ForwardX, ForwardY);
+    float LookHeight = 0.0f;
+    if (bAdaptiveBuild)
+    {
+        LookHeight = Upcoming.BuildingType == ECoreOrientedConstructionBuildingType::Floor ? -180.0f
+            : Upcoming.Location[2] > 0 ? 320.0f : Upcoming.BuildingType == ECoreOrientedConstructionBuildingType::RampForward ? 150.0f : 80.0f;
+    }
+    FaceTowards(Location + FVector(static_cast<float>(ForwardX) * 500.0f, static_cast<float>(ForwardY) * 500.0f, LookHeight), Now, 0.5f);
     // A wall goes up beside the bot, not through it: by its cell's edge, the bot's capsule stuck out of a wall placed
     // there (the piece spawns whatever overlaps it), and players shot it through its own wall (CoreV2 #264). It steps
     // towards the cell's middle first, for a second and a half at most.
-    const FCoreAthenaBotBuildDescriptor& Upcoming = BuildQueue.Descriptors[NextBuildPiece];
     FVector WallOrigin;
     float WallYaw = 0.0f;
     if (IsWallPiece(Upcoming.BuildingType) && Now < LastBuildTime + DelayBeforeNextBuildPiece + 1.5f && GetPiecePlacement(Upcoming, WallOrigin, WallYaw))
@@ -12743,19 +12789,35 @@ bool FCoreAthenaBotController::TickBuildingQueue(float Now)
             return true;
         }
     }
-    // A ramp to climb out on goes up under the bot from where it stands: it steps back to the ramp's low edge first (it
-    // stood against the hill, under the ramp's high end), for a second and a half at most.
-    if ((BuildQueue.bToUnstick || BuildQueue.bClimb) && Upcoming.BuildingType == ECoreOrientedConstructionBuildingType::RampForward && Upcoming.Location[0] == 0 && Upcoming.Location[2] == 0
-        && Now < LastBuildTime + DelayBeforeNextBuildPiece + 1.5f)
+    // Even after the approach times out, never spawn a stair above a bot still
+    // pinned against its high end. Cancel dependent pieces before paying for any.
+    const bool bBaseRamp = Upcoming.BuildingType == ECoreOrientedConstructionBuildingType::RampForward
+        && Upcoming.Location[0] == 0 && Upcoming.Location[1] == 0 && Upcoming.Location[2] == 0;
+    if (bBaseRamp && ((bAdaptiveBuild && !bHeadingForSafeZone) || BuildQueue.bToUnstick || BuildQueue.bClimb))
     {
-        int32_t BackX = 0;
-        int32_t BackY = 0;
-        GridAxis(BuildQueue.Forward, BackX, BackY);
-        const FVector LowEnd(BuildQueue.CellMinX + BuildingCellSize * 0.5f - static_cast<float>(BackX) * 160.0f, BuildQueue.CellMinY + BuildingCellSize * 0.5f - static_cast<float>(BackY) * 160.0f, Location.Z);
-        if (Dist2D(Location, LowEnd) > 60.0f)
+        const float Deadline = LastBuildTime + DelayBeforeNextBuildPiece + 1.5f;
+        const FVector LowEnd(BuildQueue.CellMinX + BuildingCellSize * 0.5f - static_cast<float>(ForwardX) * 160.0f,
+            BuildQueue.CellMinY + BuildingCellSize * 0.5f - static_cast<float>(ForwardY) * 160.0f, Location.Z);
+        const float FromLowEnd = Dist2D(Location, LowEnd);
+        if (FromLowEnd > 60.0f && Now < Deadline)
         {
             MoveTowards(LowEnd, Now, 40.0f);
             return true;
+        }
+        if (bAdaptiveBuild)
+        {
+            ACharacter* Character = static_cast<ACharacter*>(reinterpret_cast<APawn*>(Pawn));
+            UCapsuleComponent* Capsule = Character->CapsuleComponent;
+            const float Feet = Capsule ? Location.Z - Capsule->GetScaledCapsuleHalfHeight() : Location.Z;
+            if (!Capsule || !FCoreChapterOneDefense::RampReady(FromLowEnd, FacingError(), Feet - BuildQueue.BaseZ, Movement->MovementMode == MoveWalking))
+            {
+                StopMoving();
+                if (Now >= Deadline)
+                {
+                    ClearBuildingQueue();
+                }
+                return true;
+            }
         }
     }
     StopMoving();
@@ -14148,8 +14210,8 @@ bool FCoreAthenaBotController::ReviveTeammate(float Now)
             // Below three pieces only the threat-facing wall can be used. Budget for
             // the pieces we can afford, with the same bleed-out margin as a full box.
             const float BuildTime = Skills.InitialBuildDelay
-                + (Pieces >= 3 ? static_cast<float>(FMath::Min(Pieces, 4) - 1) * (Skills.SamePieceBuildDelay + Skills.SamePieceBuildDelayRandomDeviation) : 0.0f)
-                + (Pieces >= 5 ? Skills.DifferentPieceBuildDelay + Skills.DifferentPieceBuildDelayRandomDeviation : 0.0f);
+                + (Pieces >= 3 ? 2.0f * (Skills.SamePieceBuildDelay + Skills.SamePieceBuildDelayRandomDeviation) : 0.0f)
+                + (Pieces >= 4 ? Skills.DifferentPieceBuildDelay + Skills.DifferentPieceBuildDelayRandomDeviation : 0.0f);
             const float BleedTime = Downed->GetHealth() * GetDBNOValues().BleedTick / FMath::Max(GetDBNOValues().BleedDamage, 0.01f);
             bTryCover = Pieces > 0 && FCoreChapterOneReviveApproach::CanBox(bHeadingForSafeZone || InStorm(Pawn) || InStorm(Downed),
                 DownedLocation.Z - Location.Z, BleedTime, BuildTime);

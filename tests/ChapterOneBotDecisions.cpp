@@ -7,6 +7,23 @@ using Rules = FCoreChapterOneBotDecisions;
 
 static void TestPositioning()
 {
+    using Defense = FCoreChapterOneDefense;
+    using Shape = Defense::EShape;
+    static_assert(Defense::Choose(70, 1200, 0, false, false, 1, 0.6f, 0.2f) == Shape::Wall);
+    static_assert(Defense::Choose(70, 1200, 0, false, false, 2, 0.6f, 0.2f) == Shape::Corner);
+    static_assert(Defense::Choose(70, 1200, 0, false, false, 3, 0.6f, 0.2f) == Shape::OpenBox);
+    static_assert(Defense::Choose(70, 1200, 0, false, false, 3, 0.6f, 0.8f) == Shape::Corner);
+    static_assert(Defense::Choose(140, 1800, 0, true, false, 4, 0.7f, 0.4f) == Shape::OpenBox);
+    static_assert(Defense::Choose(140, 1800, 0, false, true, 4, 0.7f, 0.4f) == Shape::OpenBox);
+    static_assert(Defense::Choose(140, 1800, 0, false, false, 4, 0.7f, 0.4f) == Shape::Ramp);
+    static_assert(Defense::Choose(140, 1800, 300, false, false, 4, 0.7f, 0.4f) == Shape::GuardedRamp);
+    static_assert(Defense::RightFirst(1, 0, 0, 1, 1) && Defense::RightFirst(0, 1, -1, 0, 1));
+    static_assert(!Defense::RightFirst(-1, 0, 0, 1, 0) && !Defense::RightFirst(0, -1, -1, 0, 0));
+    static_assert(Defense::RampReady(60, 40, 0, true));
+    static_assert(!Defense::RampReady(61, 0, 0, true));
+    static_assert(!Defense::RampReady(0, 41, 0, true));
+    static_assert(!Defense::RampReady(0, 0, -50, true));
+    static_assert(!Defense::RampReady(0, 0, 0, false));
     using Tactics = FCoreChapterOneTactics;
     using Action = Tactics::EMove;
     static_assert(Tactics::Choose(2200, 120, 1800, 1800, 2, true, true, true, false, false, true, 0) == Action::Close);
