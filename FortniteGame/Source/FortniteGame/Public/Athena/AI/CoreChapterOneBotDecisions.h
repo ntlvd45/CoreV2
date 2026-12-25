@@ -81,6 +81,37 @@ struct FCoreChapterOneBotDecisions
 };
 
 
+// One protected 90-degree turn. Approach along the smaller horizontal component,
+// then face the enemy along the dominant one from the newly built landing.
+struct FCoreChapterOneRampTurn
+{
+    int32_t Entry = -1;
+    int32_t Exit = -1;
+
+    static constexpr bool CanStart(float Skill, float Health, float Rise, float LevelHeight, int32_t Materials, int32_t Cost)
+    {
+        // Two walls and a ramp per flight, plus the single connecting floor.
+        return Skill >= 2600.0f && Health >= 75.0f && Rise >= 1.5f * LevelHeight && Materials >= 7 * Cost;
+    }
+
+    static constexpr FCoreChapterOneRampTurn Plan(float X, float Y)
+    {
+        const float AcrossX = X < 0.0f ? -X : X;
+        const float AcrossY = Y < 0.0f ? -Y : Y;
+        const int32_t AxisX = X >= 0.0f ? 0 : 2;
+        const int32_t AxisY = Y >= 0.0f ? 1 : 3;
+        return AcrossX >= AcrossY ? FCoreChapterOneRampTurn{ AxisY, AxisX } : FCoreChapterOneRampTurn{ AxisX, AxisY };
+    }
+
+    constexpr bool TurnsRight() const { return (Entry + 1) % 4 == Exit; }
+
+    static constexpr bool OnLanding(float Along, float Side, float HeightAboveFloor, float Width)
+    {
+        return Along >= Width * 1.5f && Along < Width * 2.0f && Side < Width * 0.5f
+            && HeightAboveFloor >= 0.0f && HeightAboveFloor <= 180.0f;
+    }
+};
+
 // A POI's room counts chests and weapons. Reserve the party in one go, even if its bots
 // are interleaved with another party in the aircraft list.
 struct FCoreChapterOneLanding

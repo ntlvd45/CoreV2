@@ -96,6 +96,31 @@ int main()
     static_assert(Rules::NeedsUpperRamp(true, 700, 384));
     static_assert(Rules::NeedsUpperRamp(false, 300, 384));
     std::puts("Access ramps: height, distance, direction and classic fallback passed.");
+    using Turn = FCoreChapterOneRampTurn;
+    static_assert(Turn::CanStart(2600, 75, 768, 384, 70, 10));
+    static_assert(!Turn::CanStart(2000, 100, 768, 384, 200, 10));
+    static_assert(!Turn::CanStart(3000, 74, 768, 384, 200, 10));
+    static_assert(!Turn::CanStart(3000, 100, 384, 384, 200, 10));
+    static_assert(!Turn::CanStart(3000, 100, 768, 384, 69, 10));
+    static_assert(Turn::OnLanding(768, 0, 88, 512));
+    static_assert(!Turn::OnLanding(767, 0, 88, 512));
+    static_assert(!Turn::OnLanding(1024, 0, 88, 512));
+    static_assert(!Turn::OnLanding(768, 256, 88, 512));
+    static_assert(!Turn::OnLanding(768, 0, -300, 512));
+    for (int X = -4; X <= 4; ++X)
+    {
+        for (int Y = -4; Y <= 4; ++Y)
+        {
+            if (X || Y)
+            {
+                const auto Plan = Turn::Plan(static_cast<float>(X), static_cast<float>(Y));
+                const int Forward[] = { X, Y, -X, -Y };
+                assert(Forward[Plan.Entry] >= 0 && Forward[Plan.Exit] > 0);
+                assert((Plan.Entry + (Plan.TurnsRight() ? 1 : 3)) % 4 == Plan.Exit);
+            }
+        }
+    }
+    std::puts("Ramp turns: 80 bearings, skill, materials, health, height and landing bounds passed.");
     TestSquadLoot();
     TestLanding();
     static_assert(!Rules::Enabled(0, true, false, false));

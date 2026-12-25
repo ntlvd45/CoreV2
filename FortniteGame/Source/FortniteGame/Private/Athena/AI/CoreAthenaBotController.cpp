@@ -11471,6 +11471,12 @@ bool FCoreAthenaBotController::OffensiveBuilding(float Now, AFortPawn* Target)
     {
         return false;
     }
+    if (Manager->UseChapterOneDecisions() && bHasVisualLineOfSightOnTarget && !Target->bIsDBNO && !bHeadingForSafeZone
+        && StartRampTurn(Now, Target, Location, TargetLocation - Location))
+    {
+        NextOffensiveBuildTime = Now + Skills.OffensiveDelayBetweenBuilds * RandomRange(0.8f, 1.2f);
+        return true;
+    }
     TArray<FCoreAthenaBotBuildDescriptor> Descriptors = {
         { { 0, 0, 0 }, ECoreOrientedConstructionBuildingType::WallForward },
         { { 0, 0, 0 }, ECoreOrientedConstructionBuildingType::RampForward },
@@ -11507,6 +11513,109 @@ bool FCoreAthenaBotController::OffensiveBuilding(float Now, AFortPawn* Target)
 #endif
 }
 
+bool FCoreAthenaBotController::StartRampTurn(float Now, AFortPawn* Target, const FVector& Location, const FVector& ToTarget)
+{
+#if WITH_SERVER_CODE
+    AFortPlayerPawnAthena* Pawn = GetPawn();
+    const int32_t Kind = static_cast<int32_t>(Algo::MaxElement(Materials) - Materials);
+    if (!Pawn || !FCoreChapterOneRampTurn::CanStart(AIBotSkills.SkillLevel, Pawn->GetHealth() + Pawn->GetShield(),
+        ToTarget.Z, BuildingLevelHeight, Materials[Kind], BuildingPieceCostOf(Kind)))
+    {
+        return false;
+    }
+    const auto Turn = FCoreChapterOneRampTurn::Plan(ToTarget.X, ToTarget.Y);
+    int32_t X = 0;
+    int32_t Y = 0;
+    GridAxis(Turn.Entry, X, Y);
+    const FVector Landing = Location + FVector(static_cast<float>(X), static_cast<float>(Y), 0.0f) * BuildingCellSize;
+    if (Manager->IsBehindBarrier(Location, Landing) || !IsOkToReachLocation(Landing, Now))
+    {
+        return false;
+    }
+
+    // Shield the exposed side first. Do not start a turn without its connecting floor.
+    using Piece = ECoreOrientedConstructionBuildingType;
+    const TArray<FCoreAthenaBotBuildDescriptor> Pieces = {
+        { { 0, 0, 0 }, Turn.TurnsRight() ? Piece::WallRight : Piece::WallLeft },
+        { { 0, 0, 0 }, Piece::WallForward },
+        { { 0, 0, 0 }, Piece::RampForward },
+        { { 1, 0, 1 }, Piece::Floor },
+    };
+    const float Delay = AIBotSkills.Building.DelayBetweenBuildPieces;
+    if (!StartBuildingQueue(Now, Landing, Pieces, 0.0f, Delay, 0.0f, Delay, 0.0f, L"a protected ramp landing", false, true))
+    {
+        return false;
+    }
+    if (BuildQueue.Descriptors.Num() != Pieces.Num())
+    {
+        ClearBuildingQueue();
+        return false;
+    }
+    // TickBuildingQueue hands this distance to ClimbRamp only when the floor is placed.
+    BuildQueue.BridgeLength = BuildingCellSize * 1.5f;
+    RampTurn = Turn;
+    RampTurnEnemy = Target;
+    RampTurnFloorZ = BuildQueue.BaseZ + BuildingLevelHeight;
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool FCoreAthenaBotController::FinishRampTurn(float Now, const FVector& Location, float Along, float Side)
+{
+#if WITH_SERVER_CODE
+    const auto Turn = RampTurn;
+    AFortPawn* Enemy = RampTurnEnemy.Get();
+    RampTurn = {};
+    RampTurnEnemy = nullptr;
+    AFortPlayerPawnAthena* Pawn = GetPawn();
+    UCharacterMovementComponent* Movement = Pawn ? static_cast<ACharacter*>(reinterpret_cast<APawn*>(Pawn))->CharacterMovement : nullptr;
+    if (!Movement || Movement->MovementMode != MoveWalking || bHeadingForSafeZone || !Enemy || Enemy != CurrentTarget.Get()
+        || Enemy->bIsDying || Enemy->bIsDBNO || Pawn->bIsDBNO || !Pawn->bCanBeDamaged || Turn.Entry != ClimbForward
+        || !FCoreChapterOneRampTurn::OnLanding(Along, Side, Location.Z - RampTurnFloorZ, BuildingCellSize))
+    {
+        return false;
+    }
+    // The first wall may now hide the enemy. Use only a recent sighting of that same pawn.
+    if (!bHasVisualLineOfSightOnTarget && (Enemy != LastSeenTarget.Get() || Now - LastTargetInSightTime > 5.0f))
+    {
+        return false;
+    }
+    int32_t X = 0;
+    int32_t Y = 0;
+    GridAxis(Turn.Exit, X, Y);
+    const FVector Forward(static_cast<float>(X), static_cast<float>(Y), 0.0f);
+    const FVector ToEnemy = (bHasVisualLineOfSightOnTarget ? LocationOf(Enemy) : LastSeenTargetLocation) - Location;
+    const FVector Towards = Location + Forward * BuildingCellSize;
+    if ((ToEnemy | Forward) <= 0.0f || ToEnemy.Z < 150.0f || Manager->IsBehindBarrier(Location, Towards) || !IsOkToReachLocation(Towards, Now))
+    {
+        return false;
+    }
+    using Piece = ECoreOrientedConstructionBuildingType;
+    const TArray<FCoreAthenaBotBuildDescriptor> Pieces = {
+        { { 0, 0, 0 }, Piece::WallForward },
+        { { 0, 0, 0 }, Turn.TurnsRight() ? Piece::WallLeft : Piece::WallRight },
+        { { 0, 0, 0 }, Piece::RampForward },
+    };
+    const float Delay = AIBotSkills.Building.DelayBetweenBuildPieces;
+    if (!StartBuildingQueue(Now, Towards, Pieces, 0.0f, Delay, 0.0f, Delay, 0.0f, L"a 90 degree ramp turn", false, true))
+    {
+        return false;
+    }
+    if (BuildQueue.Descriptors.Num() != Pieces.Num() || FMath::Abs(BuildQueue.BaseZ - RampTurnFloorZ) > 50.0f)
+    {
+        ClearBuildingQueue();
+        return false;
+    }
+    StopFiring();
+    UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: %s starts a 90 degree ramp turn on its landing"), *BotName);
+    return true;
+#else
+    return false;
+#endif
+}
+
 bool FCoreAthenaBotController::ClimbRamp(float Now)
 {
 #if WITH_SERVER_CODE
@@ -11533,7 +11642,7 @@ bool FCoreAthenaBotController::ClimbRamp(float Now)
     {
         ClimbBridgeLength = 0.0f;
         ClimbEndTime = 0.0f;
-        return false;
+        return RampTurn.Exit >= 0 && FinishRampTurn(Now, Location, Along, Side.Size());
     }
     // Pushed off them, or past them.
     if (Along < -150.0f || Along > Length + 50.0f || Side.Size() > BuildingCellSize * 0.5f + 50.0f)
@@ -11714,6 +11823,8 @@ bool FCoreAthenaBotController::StartBuildingQueue(float Now, const FVector& Towa
     if (bClimb || bToUnstick)
     {
         // Its own ramps are counted from the first; the last build's are no longer the ones to go up.
+        RampTurn = {};
+        RampTurnEnemy = nullptr;
         ClimbCells = 0;
         ClimbEndTime = 0.0f;
         ClimbBridgeLength = 0.0f;

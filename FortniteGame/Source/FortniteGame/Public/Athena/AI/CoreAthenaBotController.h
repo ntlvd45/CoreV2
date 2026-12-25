@@ -1017,6 +1017,8 @@ private:
     // An enemy a level above it, or behind a build: two ramps towards it with a wall under and in front of them (Core's), and
     // the way up them.
     bool OffensiveBuilding(float Now, AFortPawn* Target);
+    bool StartRampTurn(float Now, AFortPawn* Target, const FVector& Location, const FVector& ToTarget);
+    bool FinishRampTurn(float Now, const FVector& Location, float Along, float Side);
     bool ClimbRamp(float Now);
     // UFortAthenaAIBotEvaluator_Bunker (UFortAthenaAIPerk_Bunker): a 1x1 box of walls around the bot as it heals, or when
     // an enemy it hadn't seen shoots it (OddsToBeUsedAgainstUnknownThreat), with a cone roof (OddsToUseRoofBuilding) and a
@@ -1261,6 +1263,9 @@ private:
     // A bridge's length instead (FCoreAthenaBotBuildingQueue's BridgeLength): the bot goes over it, onto the far side.
     // Also that of a ramp out of where it was stuck, to just past its top.
     float ClimbBridgeLength = 0.0f;
+    FCoreChapterOneRampTurn RampTurn;
+    TWeakObjectPtr<AFortPawn> RampTurnEnemy;
+    float RampTurnFloorZ = 0.0f;
     // The downed teammate a box was already tried for (ReviveTeammate).
     TWeakObjectPtr<AFortPlayerPawnAthena> ReviveBoxPawn;
     // UFortAthenaAIBotBuildingComponent: the build under way (BuildQueue), the next piece's index, when the last piece went
