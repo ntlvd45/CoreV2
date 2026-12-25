@@ -1493,6 +1493,12 @@ private:
     bool IsTeamRamp(ABuildingSMActor* Building) const;
     // A pickup or container a bot teammate is going for: the squad loots apart instead of all going for one (CoreV2 #275).
     bool IsTakenByTeammate(const void* Object) const;
+    // LootTarget and ContainerTarget can both be remembered. Only the one actually pursued is claimed.
+    TWeakObjectPtr<AActor> ClaimedLoot;
+    float LastClaimTime = -1.0f;
+    AActor* ActiveLootClaim(float Now) const;
+    bool ClaimSquadLoot(AActor* Target, float Now);
+    FCoreChapterOneLootAreas GatherSquadLootAreas(float Now, const FVector* PlayerLocation) const;
     // A bot on a player's team stays within reach of them: what it loots on its own lies within this of its nearest
     // player standing (StayWithTeam calls it back past 25 m once it is done). False with no player to stay by.
     bool GetSquadLeash(FVector& OutAround, float& OutRadius) const;

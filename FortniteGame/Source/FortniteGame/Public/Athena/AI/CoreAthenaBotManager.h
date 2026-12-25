@@ -186,6 +186,10 @@ public:
     bool IsEnabled() const { return bEnabled; }
     bool UseChapterOneDecisions() const { return bChapterOneDecisions; }
     bool UseChapterOneLanding() const;
+    bool UseChapterOneSquadLoot(uint8_t Squad) const
+    {
+        return bChapterOneDecisions && PlaylistTeams >= 2 && PlaylistTeamSize > 1 && (!HasSquadsInTeams() || Squad != 0);
+    }
     // Whether the warmup keeps its full length (CoreV2 #256): the bots come in over it, one at a time, so the game's early
     // countdown (15 s once the match's players are all in) would leave them no room. Bots on (the backend's bots block).
     bool ShouldKeepFullWarmup() const { return bEnabled; }

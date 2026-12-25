@@ -93,6 +93,73 @@ struct FCoreChapterOneLanding
     }
 };
 
+// A snapshot for one loot search. Chapter 1 exposes loot positions, not a house ID.
+// A squad has at most three teammates. All floors share a footprint, not a reservation.
+struct FCoreChapterOneLootAreas
+{
+    struct FArea
+    {
+        const void* Object;
+        float X;
+        float Y;
+    };
+    static constexpr int32_t MaxAreas = 3;
+    FArea Areas[MaxAreas] = {};
+    int32_t Count = 0;
+
+    static constexpr bool IsActive(float Now, float LastPursuit, bool bStanding)
+    {
+        return bStanding && Now >= LastPursuit && Now - LastPursuit <= 1.0f;
+    }
+
+    void Add(const void* Object, float X, float Y)
+    {
+        if (Count < MaxAreas)
+        {
+            Areas[Count++] = { Object, X, Y };
+        }
+    }
+
+    bool Taken(const void* Object) const
+    {
+        for (int32_t Index = 0; Index < Count; ++Index)
+        {
+            if (Object && Areas[Index].Object == Object)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    float Cost(float Base, float Distance, float X, float Y, float Range, float RangeScale = 1.0f, bool bArmed = true) const
+    {
+        // Never delay an unarmed bot or leave loot within a few steps. A soft preference
+        // keeps a shared building usable when the other houses are empty or unsafe.
+        if (!bArmed || Distance <= 350.0f || Count == 0)
+        {
+            return Base;
+        }
+        constexpr float RadiusSquared = 1500.0f * 1500.0f;
+        float Nearest = RadiusSquared;
+        for (int32_t Index = 0; Index < Count; ++Index)
+        {
+            const float DX = X - Areas[Index].X;
+            const float DY = Y - Areas[Index].Y;
+            const float Squared = DX * DX + DY * DY;
+            if (Squared < Nearest)
+            {
+                Nearest = Squared;
+            }
+        }
+        // A short search can cache distant loot for a later goal. Do not push an in-range
+        // choice past the cheapest out-of-range one (chests use 80% of horizontal distance).
+        const float Limit = Range * RangeScale - 1.0f;
+        const float Ranked = Base + 1400.0f * (1.0f - Nearest / RadiusSquared);
+        return Limit <= Base ? Base : Ranked < Limit ? Ranked : Limit;
+    }
+};
+
 // Draw without replacement. A changed roster can keep its existing assignments up to each quota.
 struct FCoreChapterOneSkillPool
 {

@@ -43,8 +43,37 @@ static void TestLanding()
     std::puts("Landing: mode gates, capacity, overflow, squad spacing and solo spread passed.");
 }
 
+static void TestSquadLoot()
+{
+    using Areas = FCoreChapterOneLootAreas;
+    static_assert(Areas::IsActive(8.0f, 7.5f, true));
+    static_assert(!Areas::IsActive(8.0f, 7.5f, false));
+    static_assert(!Areas::IsActive(8.0f, 6.0f, true));
+    static_assert(!Areas::IsActive(8.0f, 9.0f, true));
+    Areas Loot;
+    int Chest = 0, Weapon = 0;
+    assert(Loot.Cost(800, 800, 100, 50, 1500) == 800);
+    Loot.Add(&Chest, 100, 50);
+    assert(Loot.Taken(&Chest) && !Loot.Taken(&Weapon));
+    // A pickup next to the claimed chest loses to an adjacent house, even on a different floor.
+    const float Busy = Loot.Cost(800, 800, 100, 50, 5000);
+    assert(Busy > Loot.Cost(1400, 1400, 1800, 50, 5000));
+    assert(Busy < 2500);
+    assert(Loot.Cost(250, 250, 100, 50, 1500) == 250);
+    assert(Loot.Cost(800, 800, 100, 50, 1500) < 1500);
+    assert(Loot.Cost(800, 1000, 100, 50, 1500, 0.8f) < 1200);
+    // Nearby human teammates have space too, with no item reservation.
+    Loot.Add(nullptr, 2500, 50);
+    assert(!Loot.Taken(nullptr) && Loot.Cost(700, 700, 2500, 50, 5000) > 700);
+    Loot.Add(&Weapon, 100, 50);
+    assert(Loot.Cost(800, 800, 100, 50, 5000) == Busy);
+    assert(Loot.Cost(800, 800, 100, 50, 5000, 1.0f, false) == 800);
+    std::puts("Squad loot: active claims, neighboring houses, immediate pickups and search ranges passed.");
+}
+
 int main()
 {
+    TestSquadLoot();
     TestLanding();
     static_assert(!Rules::Enabled(0, true, false, false));
     static_assert(!Rules::Enabled(3541083, true, false, false)); // 1.2 has no Battle Royale.

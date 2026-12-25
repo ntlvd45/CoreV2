@@ -7361,21 +7361,26 @@ bool FCoreAthenaBotController::Loot(float Now, float MaxDistance)
         FVector LeashAround;
         float LeashRadius = 0.0f;
         const bool bLeashed = GetSquadLeash(LeashAround, LeashRadius);
+        const bool bSquadLoot = Manager->UseChapterOneSquadLoot(Squad);
+        const auto Areas = bSquadLoot ? GatherSquadLootAreas(Now, bLeashed ? &LeashAround : nullptr) : FCoreChapterOneLootAreas{};
+        const bool bSpread = Areas.Count > 0 && HasUsableWeapon();
         for (const FCoreAthenaBotLoot& Entry : Manager->GetLoot())
         {
-            // The list is the whole map's: by its distance first, before IsTakenByTeammate walks the match's bots for it.
+            // Reject distant items before resolving weak pointers or checking the storm.
             const float Distance = (Entry.Location - Location).Size();
             if (Distance >= 7000.0f || Distance >= BestCost || FMath::Abs(Entry.Location.Z - Location.Z) >= 800.0f)
             {
                 continue;
             }
-            const float Cost = bRankFloors ? FCoreChapterOneBotDecisions::LootCost(Distance, Entry.Location.Z - Location.Z) : Distance;
+            const float BaseCost = bRankFloors ? FCoreChapterOneBotDecisions::LootCost(Distance, Entry.Location.Z - Location.Z) : Distance;
+            const float Cost = Areas.Cost(BaseCost, Distance, Entry.Location.X, Entry.Location.Y, MaxDistance, 1.0f, bSpread);
             if (Cost >= BestCost)
             {
                 continue;
             }
             AFortPickup* Pickup = Entry.Pickup.Get();
-            if (!Pickup || Pickup->bPickedUp || IsUnreachable(Pickup) || (Pickup != Target && IsTakenByTeammate(Pickup)) || (bLeashed && Dist2D(Entry.Location, LeashAround) > LeashRadius))
+            if (!Pickup || Pickup->bPickedUp || IsUnreachable(Pickup) || (bSquadLoot ? Areas.Taken(Pickup) : Pickup != Target && IsTakenByTeammate(Pickup))
+                || (bLeashed && Dist2D(Entry.Location, LeashAround) > LeashRadius))
             {
                 continue;
             }
@@ -7406,6 +7411,12 @@ bool FCoreAthenaBotController::Loot(float Now, float MaxDistance)
     // Farther than this call looks: a container nearer may come first (the target is kept for the next call).
     if (Dist2D(PickupLocation, Location) > MaxDistance)
     {
+        return false;
+    }
+    if (!ClaimSquadLoot(Target, Now))
+    {
+        LootTarget = nullptr;
+        NextLootSearch = 0.0f;
         return false;
     }
     // The time spent going for it counts (not the time the bot spent on a container meanwhile).
@@ -9523,15 +9534,68 @@ void FCoreAthenaBotController::MarkUnreachable(const void* Object)
     }
 }
 
+AActor* FCoreAthenaBotController::ActiveLootClaim(float Now) const
+{
+    AFortPlayerPawnAthena* Pawn = GetPawn();
+    const bool bStanding = State == ECoreAthenaBotState::Landed && Pawn && !Pawn->bIsDying && !Pawn->bIsDBNO;
+    if (!FCoreChapterOneLootAreas::IsActive(Now, LastClaimTime, bStanding))
+    {
+        return nullptr;
+    }
+    AActor* Object = ClaimedLoot.Get();
+    return Object && (Object == GetLootTarget() || Object == GetContainerTarget()) ? Object : nullptr;
+}
+
+bool FCoreAthenaBotController::ClaimSquadLoot(AActor* Target, float Now)
+{
+    if (!Manager->UseChapterOneSquadLoot(Squad))
+    {
+        return true;
+    }
+    // A cached target may have acquired an owner since the last search. Check only
+    // when starting or resuming a pursuit, after the caller has checked its range.
+    if (ActiveLootClaim(Now) != Target)
+    {
+        if (IsTakenByTeammate(Target))
+        {
+            return false;
+        }
+        ClaimedLoot = Target;
+    }
+    LastClaimTime = Now;
+    return true;
+}
+
+FCoreChapterOneLootAreas FCoreAthenaBotController::GatherSquadLootAreas(float Now, const FVector* PlayerLocation) const
+{
+    FCoreChapterOneLootAreas Areas;
+    // Snapshot once per search, never walk the lobby for every item on the map.
+    for (const FCoreAthenaBotController* Mate : Manager->TeammatesOf(this))
+    {
+        if (AActor* Object = Mate->ActiveLootClaim(Now))
+        {
+            const FVector Location = LocationOf(Object);
+            Areas.Add(Object, Location.X, Location.Y);
+        }
+    }
+    if (PlayerLocation)
+    {
+        Areas.Add(nullptr, PlayerLocation->X, PlayerLocation->Y);
+    }
+    return Areas;
+}
+
 bool FCoreAthenaBotController::IsTakenByTeammate(const void* Object) const
 {
     if (!Object)
     {
         return false;
     }
+    const bool bActiveOnly = Manager->UseChapterOneSquadLoot(Squad);
     for (const FCoreAthenaBotController* Teammate : Manager->TeammatesOf(this))
     {
-        if (Teammate->GetState() == ECoreAthenaBotState::Landed && (Teammate->GetLootTarget() == Object || Teammate->GetContainerTarget() == Object))
+        if (bActiveOnly ? Teammate->ActiveLootClaim(LastTickTime) == Object
+                        : Teammate->GetState() == ECoreAthenaBotState::Landed && (Teammate->GetLootTarget() == Object || Teammate->GetContainerTarget() == Object))
         {
             return true;
         }
@@ -9622,14 +9686,22 @@ bool FCoreAthenaBotController::SearchContainer(float Now, float MaxDistance)
         FVector LeashAround;
         float LeashRadius = 0.0f;
         const bool bLeashed = GetSquadLeash(LeashAround, LeashRadius);
+        const bool bSquadLoot = Manager->UseChapterOneSquadLoot(Squad);
+        const auto Areas = bSquadLoot ? GatherSquadLootAreas(Now, bLeashed ? &LeashAround : nullptr) : FCoreChapterOneLootAreas{};
+        const bool bSpread = Areas.Count > 0 && HasUsableWeapon();
         for (const FCoreAthenaBotContainer& Entry : Manager->GetContainers())
         {
+            const float Horizontal = Dist2D(Entry.Location, Location);
+            const float Distance = Horizontal * (Entry.bChest ? 0.8f : 1.0f);
+            if (Distance >= 5000.0f || Distance >= BestCost || FMath::Abs(Entry.Location.Z - Location.Z) >= 800.0f || (!Entry.bChest && !bWantsAmmo))
+            {
+                continue;
+            }
+            const float BaseCost = bRankFloors ? FCoreChapterOneBotDecisions::LootCost(Distance, Entry.Location.Z - Location.Z) : Distance;
+            const float Cost = Areas.Cost(BaseCost, Horizontal, Entry.Location.X, Entry.Location.Y, MaxDistance, 0.8f, bSpread);
             ABuildingContainer* Container = Entry.Container.Get();
-            const float Distance = Dist2D(Entry.Location, Location) * (Entry.bChest ? 0.8f : 1.0f);
-            const float Cost = bRankFloors ? FCoreChapterOneBotDecisions::LootCost(Distance, Entry.Location.Z - Location.Z) : Distance;
-            if (Container && Distance < 5000.0f && Cost < BestCost && FMath::Abs(Entry.Location.Z - Location.Z) < 800.0f
-                && (Entry.bChest || bWantsAmmo) && !IsUnreachable(Container) && !Manager->IsBehindBarrier(Location, Entry.Location)
-                && !IsTakenByTeammate(Container) && (!bLeashed || Dist2D(Entry.Location, LeashAround) <= LeashRadius)
+            if (Container && Cost < BestCost && !IsUnreachable(Container) && !Manager->IsBehindBarrier(Location, Entry.Location)
+                && !(bSquadLoot ? Areas.Taken(Container) : IsTakenByTeammate(Container)) && (!bLeashed || Dist2D(Entry.Location, LeashAround) <= LeashRadius)
                 && EstimateIfSafeToReachLocationBatch(SafeLocation, Entry.Location))
             {
                 BestCost = Cost;
@@ -9650,6 +9722,13 @@ bool FCoreAthenaBotController::SearchContainer(float Now, float MaxDistance)
     // Farther than this call looks: kept for the goal's call.
     if (Dist2D(LocationOf(Target), Location) > MaxDistance && SearchUntil <= 0.0f)
     {
+        return false;
+    }
+    if (!ClaimSquadLoot(Target, Now))
+    {
+        SearchUntil = 0.0f;
+        ContainerTarget = nullptr;
+        NextContainerSearch = 0.0f;
         return false;
     }
     // The time spent going for it counts (not the time the bot spent on something else meanwhile).
