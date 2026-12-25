@@ -8691,6 +8691,12 @@ void FCoreAthenaBotController::MoveTowards(const FVector& Destination, float Now
         MoveGoal = Destination;
         bHasMoveGoal = true;
     }
+    // Only after path following declined this interaction. Never replace a working staircase.
+    if (bChangingFloor && (!Manager->HasNavigation() || (Now < PathFailedUntil && !bHasSteerTarget))
+        && TryAccessRamp(Now, Location, Destination))
+    {
+        return;
+    }
     // Facing the way it goes (UpdateFacing turns it along its velocity): Battle Royale's pawn moves slower sideways and
     // backwards (its directional speed curve). Before it gets going, it turns towards the goal.
     FVector Direction = Direction2D(Location, SteerGoal);
@@ -11050,6 +11056,32 @@ bool FCoreAthenaBotController::FreeItself(float Now, const wchar_t* Why)
 #endif
 }
 
+bool FCoreAthenaBotController::TryAccessRamp(float Now, const FVector& Location, const FVector& Destination)
+{
+#if WITH_SERVER_CODE
+    AFortPlayerPawnAthena* Pawn = GetPawn();
+    if (!Pawn || Now < NextAccessRampProbe || Now < NextUnstickBuildTime || Now < ClimbEndTime || bHeadingForSafeZone
+        || BuildQueue.Descriptors.Num() > 0 || HarvestTarget.Get() || HealingItem || IsFighting(Now) || IsReviving()
+        || !FCoreChapterOneBotDecisions::WantsAccessRamp(Destination.Z - Location.Z, Dist2D(Location, Destination), BuildingLevelHeight))
+    {
+        return false;
+    }
+    // A failed path alone is not evidence that a ramp helps. Look for an actual ledge
+    // with headroom, and keep the normal build budget and no-build checks in BuildWayUp.
+    NextAccessRampProbe = Now + 1.0f;
+    const FVector Ahead = Direction2D(Location, Destination);
+    const FVector Head = Location + FVector(0.0f, 0.0f, 70.0f);
+    if (IsBlocked(Pawn, Head, Head + FVector(0.0f, 0.0f, BuildingLevelHeight))
+        || (!IsSteepSlopeAhead(Pawn, Location, Ahead) && !IsBlocked(Pawn, Head, Head + Ahead * 250.0f)))
+    {
+        return false;
+    }
+    return BuildWayUp(Now, Location);
+#else
+    return false;
+#endif
+}
+
 bool FCoreAthenaBotController::BuildWayUp(float Now, const FVector& Location)
 {
 #if WITH_SERVER_CODE
@@ -11078,10 +11110,13 @@ bool FCoreAthenaBotController::BuildWayUp(float Now, const FVector& Location)
     {
         return false;
     }
-    const TArray<FCoreAthenaBotBuildDescriptor> Descriptors = {
+    TArray<FCoreAthenaBotBuildDescriptor> Descriptors = {
         { { 0, 0, 0 }, ECoreOrientedConstructionBuildingType::RampForward },
-        { { 1, 0, 1 }, ECoreOrientedConstructionBuildingType::RampForward },
     };
+    if (FCoreChapterOneBotDecisions::NeedsUpperRamp(Manager->UseChapterOneDecisions(), MoveGoal.Z - Location.Z, BuildingLevelHeight))
+    {
+        Descriptors.Add({ { 1, 0, 1 }, ECoreOrientedConstructionBuildingType::RampForward });
+    }
     const float Delay = AIBotSkills.Building.DelayBetweenBuildPieces;
     if (!StartBuildingQueue(Now, Location + Ahead * 500.0f, Descriptors, Delay, Delay, 0.0f, Delay, 0.0f, L"a ramp to climb out on", true))
     {
@@ -11663,7 +11698,7 @@ bool FCoreAthenaBotController::StartBuildingQueue(float Now, const FVector& Towa
         {
             Clear.Add(Descriptor);
         }
-        else if (FCoreChapterOneBotDecisions::StopAfterBlockedPiece(Manager->UseChapterOneDecisions(), bClimb,
+        else if (FCoreChapterOneBotDecisions::StopAfterBlockedPiece(Manager->UseChapterOneDecisions(), bClimb || bToUnstick,
             Descriptor.BuildingType == ECoreOrientedConstructionBuildingType::RampForward))
         {
             // Higher pieces depend on the missing ramp. Keep the usable lower section.
@@ -11788,7 +11823,7 @@ bool FCoreAthenaBotController::TickBuildingQueue(float Now)
         }
         // The layout can change between planning and placing a bridge or a ramp.
         if ((Descriptor.BuildingType == ECoreOrientedConstructionBuildingType::Floor && Descriptor.Location[0] > 0)
-            || FCoreChapterOneBotDecisions::StopAfterBlockedPiece(Manager->UseChapterOneDecisions(), BuildQueue.bClimb,
+            || FCoreChapterOneBotDecisions::StopAfterBlockedPiece(Manager->UseChapterOneDecisions(), BuildQueue.bClimb || BuildQueue.bToUnstick,
                 Descriptor.BuildingType == ECoreOrientedConstructionBuildingType::RampForward))
         {
             ClearBuildingQueue();
@@ -11908,7 +11943,9 @@ bool FCoreAthenaBotController::IsPiecePlaceClear(const FCoreAthenaBotBuildDescri
     // the ground (as a player's piece is on a slope), so it is looked for from the level's top down.
     const FVector Probe = IsWallPiece(Descriptor.BuildingType) ? Origin : Origin + RotateYaw(FVector(0.0f, 1.0f, 0.0f), Yaw) * (BuildingCellSize * 0.5f);
     // A piece on the build's own ramp (bClimb) is held up by it; without the grid to ask for its support it stays out.
-    const bool bOnOwnRamp = BuildQueue.bClimb && Descriptor.Location[2] > 0;
+    const bool bAccessRamp = Manager->UseChapterOneDecisions() && BuildQueue.bToUnstick
+        && Descriptor.BuildingType == ECoreOrientedConstructionBuildingType::RampForward;
+    const bool bOnOwnRamp = (BuildQueue.bClimb || bAccessRamp) && Descriptor.Location[2] > 0;
     // So is a bridge's floor, by the one before it.
     const bool bFloor = Descriptor.BuildingType == ECoreOrientedConstructionBuildingType::Floor;
     if ((bOnOwnRamp || bFloor) && GridResult == EFortStructuralGridQueryResults::InvalidActor)

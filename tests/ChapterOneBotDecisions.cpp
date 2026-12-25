@@ -86,6 +86,16 @@ int main()
     static_assert(!Rules::StalledBelowAlly(250, -384, 9));
     static_assert(!Rules::StalledBelowAlly(0, 384, 7));
     std::puts("Navigation: overlapping floors, route grace and blocked revive handoff passed.");
+    static_assert(Rules::WantsAccessRamp(384, 500, 384));
+    static_assert(Rules::WantsAccessRamp(768, 1000, 384));
+    static_assert(!Rules::WantsAccessRamp(384, 25, 384));
+    static_assert(!Rules::WantsAccessRamp(384, 2600, 384));
+    static_assert(!Rules::WantsAccessRamp(-384, 500, 384));
+    static_assert(!Rules::WantsAccessRamp(1152, 500, 384));
+    static_assert(!Rules::NeedsUpperRamp(true, 400, 384));
+    static_assert(Rules::NeedsUpperRamp(true, 700, 384));
+    static_assert(Rules::NeedsUpperRamp(false, 300, 384));
+    std::puts("Access ramps: height, distance, direction and classic fallback passed.");
     TestSquadLoot();
     TestLanding();
     static_assert(!Rules::Enabled(0, true, false, false));

@@ -34,6 +34,18 @@ struct FCoreChapterOneBotDecisions
         return Distance + (Height > 150.0f ? (Height - 150.0f) * 1.5f : 0.0f);
     }
 
+    static constexpr bool WantsAccessRamp(float Rise, float Distance, float LevelHeight)
+    {
+        // Leave room to get onto the ramp. A target directly overhead needs stairs or a ceiling exit.
+        return Rise > 250.0f && Rise <= 2.0f * LevelHeight + 100.0f && Distance >= 250.0f && Distance <= 1400.0f;
+    }
+
+    static constexpr bool NeedsUpperRamp(bool bEnabled, float Rise, float LevelHeight)
+    {
+        // One piece reaches one building level plus a small step.
+        return !bEnabled || Rise > LevelHeight + 60.0f;
+    }
+
     static constexpr bool StopAfterBlockedPiece(bool bEnabled, bool bClimbing, bool bRamp)
     {
         return bEnabled && bClimbing && bRamp;

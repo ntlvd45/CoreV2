@@ -992,6 +992,7 @@ private:
     bool FindBuildingInTheWay(float Now);
     // A ramp (and a second one up from its top where the hill goes on) towards the way it is trying to go, at most every
     // few seconds and a few times a minute.
+    bool TryAccessRamp(float Now, const FVector& Location, const FVector& Destination);
     bool BuildWayUp(float Now, const FVector& Location);
     // Floors across a gap right ahead (a ravine, a river's bed, between two cliffs) whose far side is level with the bot and
     // a few cells off, as a player bridges it. Bounded as BuildWayUp is.
@@ -1438,6 +1439,7 @@ private:
     float LastTeleportTime = -1000.0f;
     FVector LastTeleportLocation;
     // Its unstick builds: none before NextUnstickBuildTime, and at most a few in a minute (from UnstickBuildWindowStart).
+    float NextAccessRampProbe = 0.0f;
     float NextUnstickBuildTime = 0.0f;
     float NextGapProbe = 0.0f;
     float UnstickBuildWindowStart = -100.0f;
