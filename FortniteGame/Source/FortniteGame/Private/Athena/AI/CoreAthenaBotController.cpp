@@ -13476,8 +13476,8 @@ void FCoreAthenaBotController::HandleTeleport(float Now)
             if (!IsPositionInAnyPlayerVisionCone(GameMode, Location) && reinterpret_cast<AActor*>(Pawn)->TeleportTo(Arrival, FRotator(0.0f, ArrivalYaw, 0.0f)))
             {
                 const FVector NewLocation = LocationOf(Pawn);
-                UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: %s was stuck for %.0f s (%s, goal %s, %d ways out tried) and is teleported from (%.0f, %.0f, %.0f) to (%.0f, %.0f, %.0f), %.0f m, %s"), *BotName, StuckSeconds,
-                    LastStuckReason, GoalName(Goal), UnstuckAttempts, Location.X, Location.Y, Location.Z, NewLocation.X, NewLocation.Y, NewLocation.Z, Dist2D(Location, NewLocation) / 100.0f, bTeleportOnNavMesh ? L"on the navmesh" : L"no navmesh there");
+                UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: %s was stuck for %.0f s (%s, goal %s, %d ways out tried, %d storm detours) and is teleported from (%.0f, %.0f, %.0f) to (%.0f, %.0f, %.0f), %.0f m, %s"), *BotName, StuckSeconds,
+                    LastStuckReason, GoalName(Goal), UnstuckAttempts, StormGiveUpsInARow, Location.X, Location.Y, Location.Z, NewLocation.X, NewLocation.Y, NewLocation.Z, Dist2D(Location, NewLocation) / 100.0f, bTeleportOnNavMesh ? L"on the navmesh" : L"no navmesh there");
                 LastTeleportTime = Now;
                 LastTeleportLocation = NewLocation;
                 Stop(0.0f);
@@ -13557,6 +13557,16 @@ void FCoreAthenaBotController::TryToUnstuck(float Now)
     NextStuckCheck = Now + 1.5f;
     const FVector Location = LocationOf(Pawn);
     const bool bMoving = bHasMoveGoal;
+    FVector StormCenter;
+    float StormRadius = 0.0f;
+    const bool bInStorm = Manager->GetCurrentSafeZone(StormCenter, StormRadius) && Dist2D(Location, StormCenter) > StormRadius;
+    // The 30 m and 45 m detours leave StuckArea even when they lead back to the same cliff.
+    // Ask the normal search for a way out. Its visibility, cooldown and landing checks still apply.
+    FVector WayInCenter;
+    float WayInRadius = 0.0f;
+    const bool bHeldOnWayIn = Manager->UseChapterOneDecisions() && Goal == ECoreAthenaBotGoal::Storm && StormGiveUpsInARow > 0
+        && FCoreChapterOneBotDecisions::RepeatedStormDetour(StormGiveUpsInARow, bInStorm, Now - LastGiveUpTime, Dist2D(Location, LastGiveUpLocation))
+        && Manager->GetSafeZone(WayInCenter, WayInRadius) && Dist2D(Location, WayInCenter) > WayInRadius;
     // Nothing below got it out: it still hasn't left the area, so it is teleported (HandleTeleport). Only the time it wanted
     // to move on counts, and only getting further than the area takes starts it again, not a new goal, a detour or a ramp.
     FBox Area = StuckArea;
@@ -13567,7 +13577,10 @@ void FCoreAthenaBotController::TryToUnstuck(float Now)
         StuckArea = FBox(Location, Location);
         StuckSeconds = 0.0f;
         UnstuckAttempts = 0;
-        TeleportPoint = -1;
+        if (!bHeldOnWayIn)
+        {
+            TeleportPoint = -1;
+        }
     }
     else
     {
@@ -13576,13 +13589,11 @@ void FCoreAthenaBotController::TryToUnstuck(float Now)
         {
             StuckSeconds += 1.5f;
         }
-        FVector StormCenter;
-        float StormRadius = 0.0f;
-        const bool bInStorm = Manager->GetCurrentSafeZone(StormCenter, StormRadius) && Dist2D(Location, StormCenter) > StormRadius;
-        if (TeleportPoint < 0 && Now >= NextTeleportSearch && StuckSeconds >= (bInStorm ? TeleportStuckSecondsInStorm : TeleportStuckSeconds) && UnstuckAttempts >= (bInStorm ? 1 : 2) && CanTeleport(Now))
-        {
-            TeleportPoint = 0;
-        }
+    }
+    const bool bStuck = StuckSeconds >= (bInStorm ? TeleportStuckSecondsInStorm : TeleportStuckSeconds) && UnstuckAttempts >= (bInStorm ? 1 : 2);
+    if ((bStuck || bHeldOnWayIn) && TeleportPoint < 0 && Now >= NextTeleportSearch && CanTeleport(Now))
+    {
+        TeleportPoint = 0;
     }
     const auto NoteAttempt = [&](const wchar_t* Why)
     {
@@ -13643,6 +13654,11 @@ void FCoreAthenaBotController::TryToUnstuck(float Now)
                 UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: %s is stuck on its way into the safe zone again (%s) and goes %.0f m round (%.0f degrees off its way)"), *BotName, Why,
                     DetourDistance / 100.0f, Turn * 57.29578f);
             }
+        }
+        else if (Manager->UseChapterOneDecisions())
+        {
+            // Giving up on unrelated loot must not move a previous storm failure to this house.
+            StormGiveUpsInARow = 0;
         }
         LastGiveUpTime = Now;
         LastGiveUpLocation = Location;

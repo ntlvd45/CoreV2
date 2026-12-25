@@ -92,11 +92,18 @@ int main()
     static_assert(Rules::LootCost(400, 360) > Rules::LootCost(550, 20));
     static_assert(Rules::LootCost(400, 360) == Rules::LootCost(400, -360));
     static_assert(Rules::LootCost(400, 360) < Rules::LootCost(2000, 0));
+    static_assert(!Rules::RepeatedStormDetour(2, true, 10, 100));
+    static_assert(Rules::RepeatedStormDetour(3, true, 10, 100));
+    static_assert(!Rules::RepeatedStormDetour(4, false, 10, 100));
+    static_assert(Rules::RepeatedStormDetour(5, false, 59, 2499));
+    static_assert(!Rules::RepeatedStormDetour(5, true, 60, 100));
+    static_assert(!Rules::RepeatedStormDetour(5, true, 10, 2500));
+    static_assert(!Rules::RepeatedStormDetour(5, true, -1, 100));
     static_assert(Rules::StormDelay(12, 0, 15) == 0);
     static_assert(Rules::StormDelay(3, 1, 15) == 0);
     static_assert(Rules::StormDelay(6, 1, 15) == 6);
     static_assert(Rules::StormDelay(30, 2, 15) == 15);
-    std::puts("Chapter 1: build boundaries, loot selection and storm delay passed.");
+    std::puts("Chapter 1: build boundaries, loot selection, storm delay and repeated detours passed.");
     // The final lobby may be smaller than requested. Taking the survivors first must
     // preserve their profiles wherever possible and fill only the remaining places.
     for (int32_t Count = 0; Count <= 100; ++Count)

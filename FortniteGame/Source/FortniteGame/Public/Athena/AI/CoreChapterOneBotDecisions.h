@@ -34,6 +34,13 @@ struct FCoreChapterOneBotDecisions
         return Closer < 800.0f ? 800.0f : Closer;
     }
 
+    static constexpr bool RepeatedStormDetour(int32_t GiveUps, bool bInStorm, float Age, float Distance)
+    {
+        // The usual 20 m stuck area resets on the longer detours. Count returns to the
+        // obstacle using GiveUp's own 60 s / 25 m window (CoreV2 fb2a7eb3).
+        return GiveUps >= (bInStorm ? 3 : 5) && Age >= 0.0f && Age < 60.0f && Distance < 2500.0f;
+    }
+
     static constexpr float StormDelay(float StuckSeconds, int32_t Attempts, float SpareTime)
     {
         // Three movement checks and one failed escape distinguish a real delay from a short stop.
