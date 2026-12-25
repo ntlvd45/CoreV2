@@ -271,6 +271,17 @@ struct FCoreChapterOneReviveApproach
     float LastProgress = -1.0f;
     float LastStep = -1.0f;
 
+    static constexpr bool CanBox(bool bStorm, float Height, float TimeToBleedOut, float BuildTime)
+    {
+        // The interaction pauses bleeding. Leave time to get back into reach after placing the walls.
+        return !bStorm && Height >= -150.0f && Height <= 150.0f && TimeToBleedOut > BuildTime + 2.0f;
+    }
+
+    static constexpr bool InsideBox(float X, float Y, float Width)
+    {
+        return X >= 0.0f && X < Width && Y >= 0.0f && Y < Width;
+    }
+
     static constexpr bool Interrupt(bool bInProgress, bool bRecentlyHit, bool bVisibleStandingEnemy, bool bEnemyNear)
     {
         // Wait for a clear opening. Once hands are on the revive, a distant sighting

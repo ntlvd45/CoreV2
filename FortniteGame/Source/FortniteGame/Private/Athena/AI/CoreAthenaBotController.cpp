@@ -11520,7 +11520,7 @@ bool FCoreAthenaBotController::ClimbRamp(float Now)
 #endif
 }
 
-bool FCoreAthenaBotController::Bunker(float Now, AFortPawn* Threat, bool bUnknownThreat, const wchar_t* Reason)
+bool FCoreAthenaBotController::Bunker(float Now, AFortPawn* Threat, bool bUnknownThreat, const wchar_t* Reason, float ReviveCoverUntil)
 {
 #if WITH_SERVER_CODE
     // 21.40's UFortAthenaAIBotEvaluator_Bunker with UFortAthenaAIPerk_Bunker: the bot boxes itself in, four walls on its
@@ -11539,7 +11539,10 @@ bool FCoreAthenaBotController::Bunker(float Now, AFortPawn* Threat, bool bUnknow
     // A failed roll isn't rolled again for a moment (a burst of hits is one chance, not ten).
     NextBunkerTime = Now + (bUnknownThreat ? 3.0f : 1.0f);
     UCharacterMovementComponent* Movement = static_cast<ACharacter*>(reinterpret_cast<APawn*>(Pawn))->CharacterMovement;
-    if (!Movement || Movement->MovementMode != MoveWalking || FMath::FRand() > (bUnknownThreat ? Skills.OddsToBeUsedAgainstUnknownThreat : Skills.BunkerOddsToActivate))
+    // A rescue is a deliberate cover request, not the ordinary random self-heal bunker.
+    const bool bRescue = ReviveCoverUntil > Now;
+    if (!Movement || Movement->MovementMode != MoveWalking
+        || (!bRescue && FMath::FRand() > (bUnknownThreat ? Skills.OddsToBeUsedAgainstUnknownThreat : Skills.BunkerOddsToActivate)))
     {
         return false;
     }
@@ -11560,8 +11563,9 @@ bool FCoreAthenaBotController::Bunker(float Now, AFortPawn* Threat, bool bUnknow
         { { 0, 0, 0 }, ECoreOrientedConstructionBuildingType::WallRight },
         { { 0, 0, 0 }, ECoreOrientedConstructionBuildingType::WallBack },
     };
-    const bool bRamp = FMath::FRand() < Skills.OddsToBuildForwardRamp;
-    const bool bRoof = FMath::FRand() < Skills.OddsToUseRoofBuilding;
+    // Keep the shared cell clear for both pawns. A ramp inside can split the interaction.
+    const bool bRamp = !bRescue && FMath::FRand() < Skills.OddsToBuildForwardRamp;
+    const bool bRoof = bRescue || FMath::FRand() < Skills.OddsToUseRoofBuilding;
     if (bRamp)
     {
         Descriptors.Add({ { 0, 0, 0 }, ECoreOrientedConstructionBuildingType::RampForward });
@@ -11582,6 +11586,7 @@ bool FCoreAthenaBotController::Bunker(float Now, AFortPawn* Threat, bool bUnknow
         ClearBuildingQueue();
         return false;
     }
+    BuildQueue.ReviveCoverUntil = ReviveCoverUntil;
     NextBunkerTime = Now + Skills.BunkerCooldownDuration;
     // Under fire it stays in the box a little after the last piece; healing, until the item is used (Heal holds it).
     if (bUnknownThreat)
@@ -11719,6 +11724,19 @@ bool FCoreAthenaBotController::TickBuildingQueue(float Now)
     // where it looks, not behind it (CoreV2 #324: bots stuck in a 1x1 built their stairs behind themselves).
     int32_t ForwardX = 0;
     int32_t ForwardY = 0;
+    if (BuildQueue.ReviveCoverUntil > 0.0f)
+    {
+        // A crawling teammate can cross the planned wall during the build delay.
+        AFortPlayerPawnAthena* Ally = ReviveBoxPawn.Get();
+        const FVector Where = Ally ? LocationOf(Ally) : Location;
+        if (!Ally || !Ally->bIsDBNO || Ally->bIsDying || Now >= BuildQueue.ReviveCoverUntil || bHeadingForSafeZone
+            || FMath::Abs(Where.Z - Location.Z) > 150.0f
+            || !FCoreChapterOneReviveApproach::InsideBox(Where.X - BuildQueue.CellMinX, Where.Y - BuildQueue.CellMinY, BuildingCellSize))
+        {
+            ClearBuildingQueue();
+            return false;
+        }
+    }
     GridAxis(BuildQueue.Forward, ForwardX, ForwardY);
     FaceTowards(Location + FVector(static_cast<float>(ForwardX), static_cast<float>(ForwardY), 0.0f) * 500.0f, Now, 0.5f);
     // A wall goes up beside the bot, not through it: by its cell's edge, the bot's capsule stuck out of a wall placed
@@ -12704,6 +12722,10 @@ bool FCoreAthenaBotController::IsBeingRevivedByOther(AFortPlayerPawnAthena* Down
     // 21.40's DBNORevivingActorsCount with a ReviveTarget that isn't the bot's own.
     for (const FCoreAthenaBotController* Teammate : Manager->TeammatesOf(this))
     {
+        if (Teammate->BuildQueue.ReviveCoverUntil > LastTickTime && Teammate->ReviveBoxPawn.Get() == Downed && !Teammate->IsDBNO())
+        {
+            return true;
+        }
         if (Teammate->IsReviving() && Teammate->GetReviveTargetPawn() == Downed)
         {
             return true;
@@ -12998,8 +13020,8 @@ bool FCoreAthenaBotController::ReviveTeammate(float Now)
     ReviveApproach = {};
     StopMoving();
     FaceTowards(DownedLocation, Now, 1.0f);
-    // With an enemy about a moment ago it boxes the two of them in first (Core's: Epic's bunker evaluator does so for a
-    // heal), once for a downed teammate, and only where both are in one building cell, so that no wall goes between them.
+    // Try cover once per knock, only in a shared cell so a wall cannot split the pair.
+    // Classic bots only try after recent contact. Chapter 1 weighs the remaining bleed time.
     if (ReviveDoneAt <= 0.0f && ReviveBoxPawn.Get() != Downed)
     {
         ReviveBoxPawn = Downed;
@@ -13007,8 +13029,20 @@ bool FCoreAthenaBotController::ReviveTeammate(float Now)
         FVector OwnCell;
         FVector DownedCell;
         const bool bRecentEnemy = !InStorm(Pawn) && (Now - LastHurtTime < 30.0f || (LastSeenTarget.Get() && Now - LastTargetInSightTime < 30.0f));
-        if (bRecentEnemy && GetBuildingGridCell(World, Location, OwnCell) && GetBuildingGridCell(World, FVector(DownedLocation.X, DownedLocation.Y, Location.Z), DownedCell)
-            && Dist2D(OwnCell, DownedCell) < 10.0f && Bunker(Now, nullptr, false, L"a box to revive in"))
+        bool bTryCover = bRecentEnemy;
+        float CoverUntil = 0.0f;
+        if (Manager->UseChapterOneDecisions())
+        {
+            const FCoreAthenaBotBuildingSkills& Skills = AIBotSkills.Building;
+            const float BuildTime = Skills.InitialBuildDelay + 3.0f * (Skills.SamePieceBuildDelay + Skills.SamePieceBuildDelayRandomDeviation)
+                + Skills.DifferentPieceBuildDelay + Skills.DifferentPieceBuildDelayRandomDeviation;
+            const float BleedTime = Downed->GetHealth() * GetDBNOValues().BleedTick / FMath::Max(GetDBNOValues().BleedDamage, 0.01f);
+            bTryCover = FCoreChapterOneReviveApproach::CanBox(bHeadingForSafeZone || InStorm(Pawn) || InStorm(Downed),
+                DownedLocation.Z - Location.Z, BleedTime, BuildTime);
+            CoverUntil = Now + FMath::Min(BleedTime - 2.0f, BuildTime + 1.5f);
+        }
+        if (bTryCover && GetBuildingGridCell(World, Location, OwnCell) && GetBuildingGridCell(World, FVector(DownedLocation.X, DownedLocation.Y, Location.Z), DownedCell)
+            && Dist2D(OwnCell, DownedCell) < 10.0f && Bunker(Now, nullptr, false, L"a box to revive in", CoverUntil))
         {
             return true;
         }

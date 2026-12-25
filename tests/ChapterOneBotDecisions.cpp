@@ -184,6 +184,13 @@ int main()
     assert(!Approach::YieldTo(1200, 1300, true, 1, 2));
     assert(Approach::YieldTo(1300, 1200, true, 2, 1));
     assert(!Approach::YieldTo(120, 330, false, 2, 1));
+    static_assert(Approach::CanBox(false, -50, 20, 3));
+    static_assert(!Approach::CanBox(false, 0, 5, 3));
+    static_assert(!Approach::CanBox(true, 0, 30, 2));
+    static_assert(!Approach::CanBox(false, 180, 30, 2));
+    static_assert(Approach::InsideBox(0, 511, 512));
+    static_assert(!Approach::InsideBox(-1, 200, 512));
+    static_assert(!Approach::InsideBox(200, 512, 512));
     // Only continue a safe interaction. A hit always matters, even with no visible attacker.
     static_assert(Approach::Interrupt(false, true, false, false));
     static_assert(Approach::Interrupt(true, true, false, false));

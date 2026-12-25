@@ -330,6 +330,8 @@ struct FCoreAthenaBotBuildingQueue
     bool bToUnstick = false;
     // A defensive piece put up on the way in from the storm (DefensiveBuilding): the run doesn't end it.
     bool bOnTheRun = false;
+    // A revive box must yield to the interaction before the downed ally bleeds out.
+    float ReviveCoverUntil = 0.0f;
     // The bot goes up this build's ramps once they stand (ClimbRamp): it steps back to the first one's low edge for it, and
     // a piece a level up needs no ground under it (the ramp below holds it).
     bool bClimb = false;
@@ -1018,7 +1020,7 @@ private:
     // UFortAthenaAIBotEvaluator_Bunker (UFortAthenaAIPerk_Bunker): a 1x1 box of walls around the bot as it heals, or when
     // an enemy it hadn't seen shoots it (OddsToBeUsedAgainstUnknownThreat), with a cone roof (OddsToUseRoofBuilding) and a
     // ramp inside towards the threat (OddsToBuildForwardRamp). Threat may be null (the way the bot faces then).
-    bool Bunker(float Now, AFortPawn* Threat, bool bUnknownThreat, const wchar_t* Reason = nullptr);
+    bool Bunker(float Now, AFortPawn* Threat, bool bUnknownThreat, const wchar_t* Reason = nullptr, float ReviveCoverUntil = 0.0f);
     // Starts a build: the origin cell is the bot's, forward the grid axis nearest the way to Towards. Pieces the bot can't
     // afford or whose place isn't clear are left out; false when none is left.
     bool StartBuildingQueue(float Now, const FVector& Towards, const TArray<FCoreAthenaBotBuildDescriptor>& Descriptors, float InitialDelay, float SameDelay, float SameDeviation,
