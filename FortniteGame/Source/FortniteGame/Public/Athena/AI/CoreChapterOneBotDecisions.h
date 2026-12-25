@@ -565,6 +565,18 @@ struct FCoreChapterOneReviveApproach
         return !bStorm && Height >= -150.0f && Height <= 150.0f && TimeToBleedOut > BuildTime + 2.0f;
     }
 
+    static constexpr bool UsePartialCover(int32_t Walls, bool bRescue, bool bFrontWall, float SinceSight)
+    {
+        // With only one or two walls, protect the last known firing angle or start the revive now.
+        return bRescue && Walls > 0 && Walls < 3 && bFrontWall && SinceSight >= 0.0f && SinceSight <= 8.0f;
+    }
+
+    static constexpr bool InWall(float Across, float Along, float Height, float Width, float LevelHeight, float Clearance)
+    {
+        return Height >= 0.0f && Height <= LevelHeight && Across > -Clearance && Across < Clearance
+            && Along > -Width * 0.5f - Clearance && Along < Width * 0.5f + Clearance;
+    }
+
     static constexpr bool InsideBox(float X, float Y, float Width)
     {
         return X >= 0.0f && X < Width && Y >= 0.0f && Y < Width;

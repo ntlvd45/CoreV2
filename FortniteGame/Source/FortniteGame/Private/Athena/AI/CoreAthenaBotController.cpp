@@ -11669,7 +11669,8 @@ bool FCoreAthenaBotController::TryAccessRamp(float Now, const FVector& Location,
     NextAccessRampProbe = Now + 1.0f;
     const FVector Ahead = Direction2D(Location, Destination);
     const FVector Head = Location + FVector(0.0f, 0.0f, 70.0f);
-    if (IsBlocked(Pawn, Head, Head + FVector(0.0f, 0.0f, BuildingLevelHeight))
+    // A flight of stairs can have the same rise as a cliff in the slope probe.
+    if (HasStairsAhead(Pawn, Location, Ahead) || IsBlocked(Pawn, Head, Head + FVector(0.0f, 0.0f, BuildingLevelHeight))
         || (!IsSteepSlopeAhead(Pawn, Location, Ahead) && !IsBlocked(Pawn, Head, Head + Ahead * 250.0f)))
     {
         return false;
@@ -12355,8 +12356,19 @@ bool FCoreAthenaBotController::Bunker(float Now, AFortPawn* Threat, bool bUnknow
     const int32_t Walls = static_cast<int32_t>(Algo::CountIf(BuildQueue.Descriptors, [](const FCoreAthenaBotBuildDescriptor& Descriptor) { return IsWallPiece(Descriptor.BuildingType); }));
     if (Walls < 3)
     {
-        ClearBuildingQueue();
-        return false;
+        // StartBuildingQueue preserves descriptor order and only keeps affordable, clear pieces.
+        // Don't spend the bleed timer on a side wall if the front one was refused.
+        const bool bFront = BuildQueue.Descriptors[0].BuildingType == ECoreOrientedConstructionBuildingType::WallForward;
+        if (!FCoreChapterOneReviveApproach::UsePartialCover(Walls, bRescue, bFront, LastSeenTarget.Get() ? Now - LastTargetInSightTime : -1.0f))
+        {
+            ClearBuildingQueue();
+            return false;
+        }
+        while (BuildQueue.Descriptors.Num() > 1)
+        {
+            BuildQueue.Descriptors.RemoveAt(BuildQueue.Descriptors.Num() - 1);
+        }
+        BuildQueue.Reason = L"a wall to revive behind";
     }
     BuildQueue.ReviveCoverUntil = ReviveCoverUntil;
     NextBunkerTime = Now + Skills.BunkerCooldownDuration;
@@ -12368,7 +12380,9 @@ bool FCoreAthenaBotController::Bunker(float Now, AFortPawn* Threat, bool bUnknow
     static int32_t Logged = 0;
     if (Logged++ < 12)
     {
-        UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: %s builds %s: %d walls%s%s"), *BotName, BuildQueue.Reason, Walls, bRamp ? L", a ramp" : L"", bRoof ? L", a cone" : L"");
+        const bool bSingle = Walls < 3;
+        UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: %s builds %s: %d walls%s%s"), *BotName, BuildQueue.Reason, bSingle ? 1 : Walls,
+            bRamp ? L", a ramp" : L"", bRoof && !bSingle ? L", a cone" : L"");
     }
     return true;
 #else
@@ -12660,6 +12674,36 @@ bool FCoreAthenaBotController::IsPiecePlaceClear(const FCoreAthenaBotBuildDescri
     if (!Pawn || !GetPiecePlacement(Descriptor, Origin, Yaw))
     {
         return false;
+    }
+    if (Manager->UseChapterOneDecisions() && IsWallPiece(Descriptor.BuildingType) && Manager->GetTeamSize() > 1)
+    {
+        // IsPiecePlaceClear runs both while planning and just before placement. A teammate
+        // may have stepped or crawled into the wall since the queue was created.
+        const FVector Across = RotateYaw(FVector(0.0f, 1.0f, 0.0f), Yaw);
+        const FVector Along = RotateYaw(FVector(1.0f, 0.0f, 0.0f), Yaw);
+        const auto InWall = [&](AFortPlayerPawnAthena* Ally)
+        {
+            if (!Ally || Ally->bIsDying)
+            {
+                return false;
+            }
+            const FVector Offset = LocationOf(Ally) - Origin;
+            return FCoreChapterOneReviveApproach::InWall(Offset | Across, Offset | Along, Offset.Z, BuildingCellSize, BuildingLevelHeight, BotWallClearance);
+        };
+        for (AFortPlayerPawnAthena* Ally : Manager->PlayerTeammatesOf(this))
+        {
+            if (InWall(Ally))
+            {
+                return false;
+            }
+        }
+        for (const FCoreAthenaBotController* Ally : Manager->TeammatesOf(this))
+        {
+            if (InWall(Ally->GetPawn()))
+            {
+                return false;
+            }
+        }
     }
     // Its grid slot free, as the structural grid has it for a player's piece: a piece of any material already there
     // keeps it out, whichever way round (CoreV2 #390: a bot's ramp went up inside another of a different material, which
@@ -13901,10 +13945,15 @@ bool FCoreAthenaBotController::ReviveTeammate(float Now)
         if (Manager->UseChapterOneDecisions())
         {
             const FCoreAthenaBotBuildingSkills& Skills = AIBotSkills.Building;
-            const float BuildTime = Skills.InitialBuildDelay + 3.0f * (Skills.SamePieceBuildDelay + Skills.SamePieceBuildDelayRandomDeviation)
-                + Skills.DifferentPieceBuildDelay + Skills.DifferentPieceBuildDelayRandomDeviation;
+            const int32_t Kind = static_cast<int32_t>(Algo::MaxElement(Materials) - Materials);
+            const int32_t Pieces = Materials[Kind] / FMath::Max(1, BuildingPieceCostOf(Kind));
+            // Below three pieces only the threat-facing wall can be used. Budget for
+            // the pieces we can afford, with the same bleed-out margin as a full box.
+            const float BuildTime = Skills.InitialBuildDelay
+                + (Pieces >= 3 ? static_cast<float>(FMath::Min(Pieces, 4) - 1) * (Skills.SamePieceBuildDelay + Skills.SamePieceBuildDelayRandomDeviation) : 0.0f)
+                + (Pieces >= 5 ? Skills.DifferentPieceBuildDelay + Skills.DifferentPieceBuildDelayRandomDeviation : 0.0f);
             const float BleedTime = Downed->GetHealth() * GetDBNOValues().BleedTick / FMath::Max(GetDBNOValues().BleedDamage, 0.01f);
-            bTryCover = FCoreChapterOneReviveApproach::CanBox(bHeadingForSafeZone || InStorm(Pawn) || InStorm(Downed),
+            bTryCover = Pieces > 0 && FCoreChapterOneReviveApproach::CanBox(bHeadingForSafeZone || InStorm(Pawn) || InStorm(Downed),
                 DownedLocation.Z - Location.Z, BleedTime, BuildTime);
             CoverUntil = Now + FMath::Min(BleedTime - 2.0f, BuildTime + 1.5f);
         }

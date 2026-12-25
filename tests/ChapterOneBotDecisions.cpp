@@ -429,6 +429,17 @@ int main()
     using Approach = FCoreChapterOneReviveApproach;
     static_assert(Approach::YieldTo(Approach::Cost(60, 0, true), Approach::Cost(165, 0), true, 0, 1));
     static_assert(!Approach::YieldTo(Approach::Cost(165, 0), Approach::Cost(60, 0, true), false, 1, 0));
+    static_assert(Approach::UsePartialCover(1, true, true, 5));
+    static_assert(Approach::UsePartialCover(2, true, true, 8));
+    static_assert(!Approach::UsePartialCover(2, false, true, 5));
+    static_assert(!Approach::UsePartialCover(2, true, false, 5));
+    static_assert(!Approach::UsePartialCover(1, true, true, 9));
+    static_assert(!Approach::UsePartialCover(0, true, true, 2));
+    static_assert(Approach::InWall(-40, 260, 40, 512, 384, 60));
+    static_assert(!Approach::InWall(65, 0, 40, 512, 384, 60));
+    static_assert(!Approach::InWall(0, 320, 40, 512, 384, 60));
+    static_assert(!Approach::InWall(0, 0, 450, 512, 384, 60));
+    static_assert(!Approach::InWall(0, 0, -250, 512, 384, 60));
     static_assert(Approach::GiveWayAtWall(true, 3.0f));
     static_assert(!Approach::GiveWayAtWall(true, 2.9f));
     static_assert(!Approach::GiveWayAtWall(false, 10.0f));
