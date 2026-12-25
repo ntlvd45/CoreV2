@@ -110,3 +110,46 @@ struct FCoreChapterOneSkillPool
         return Value < 1 ? 1 : Value > 10 ? 10 : Value;
     }
 };
+
+// A squadmate running to a revive holds a short claim only while making progress.
+struct FCoreChapterOneReviveApproach
+{
+    float BestCost = -1.0f;
+    float LastProgress = -1.0f;
+    float LastStep = -1.0f;
+
+    static constexpr float Cost(float Horizontal, float HeightDelta)
+    {
+        const float Height = HeightDelta < 0.0f ? -HeightDelta : HeightDelta;
+        return Horizontal + (Height > 200.0f ? Height : 0.0f);
+    }
+
+    void Observe(float Now, float Distance)
+    {
+        if (BestCost < 0.0f || Distance <= BestCost - 75.0f)
+        {
+            BestCost = Distance;
+            LastProgress = Now;
+        }
+        LastStep = Now;
+    }
+
+    bool Active(float Now) const
+    {
+        return BestCost >= 0.0f && Now >= LastStep && Now - LastStep <= 1.0f && Now - LastProgress < 3.0f;
+    }
+
+    static constexpr bool YieldTo(float Mine, float Other, bool bAlreadyOnMyWay, int32_t MyIndex, int32_t OtherIndex)
+    {
+        // Someone already in reach can help immediately. Otherwise avoid swapping for small changes.
+        if ((Mine <= 180.0f) != (Other <= 180.0f))
+        {
+            return Other <= 180.0f;
+        }
+        if (Mine + 400.0f < Other || Other + 400.0f < Mine)
+        {
+            return Other < Mine;
+        }
+        return !bAlreadyOnMyWay || OtherIndex < MyIndex;
+    }
+};

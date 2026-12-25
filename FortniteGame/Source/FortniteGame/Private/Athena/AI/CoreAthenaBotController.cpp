@@ -12530,13 +12530,35 @@ AFortPlayerPawnAthena* FCoreAthenaBotController::GetReviveTargetPawn() const
     return ReviveTarget ? ReviveTarget->GetPawn() : RevivePlayer.Get();
 }
 
-bool FCoreAthenaBotController::IsBeingRevivedByOther(AFortPlayerPawnAthena* Downed) const
+bool FCoreAthenaBotController::IsBeingRevivedByOther(AFortPlayerPawnAthena* Downed, float ApproachTime) const
 {
 #if WITH_SERVER_CODE
     // 21.40's DBNORevivingActorsCount with a ReviveTarget that isn't the bot's own.
     for (const FCoreAthenaBotController* Teammate : Manager->TeammatesOf(this))
     {
         if (Teammate->IsReviving() && Teammate->GetReviveTargetPawn() == Downed)
+        {
+            return true;
+        }
+        if (ApproachTime < 0.0f || !Manager->UseChapterOneDecisions() || !Downed || !Teammate->ReviveApproach.Active(ApproachTime)
+            || Teammate->GetState() != ECoreAthenaBotState::Landed || Teammate->IsDBNO() || Teammate->IsUnderThreat(ApproachTime)
+            || Teammate->GetReviveTargetPawn() != Downed)
+        {
+            continue;
+        }
+        AFortPlayerPawnAthena* OtherPawn = Teammate->GetPawn();
+        AFortPlayerPawnAthena* Pawn = GetPawn();
+        if (!Pawn || !OtherPawn || OtherPawn->bIsDying)
+        {
+            continue;
+        }
+        const FVector Destination = LocationOf(Downed);
+        const auto Cost = [&](const FVector& From)
+        {
+            return FCoreChapterOneReviveApproach::Cost(Dist2D(From, Destination), From.Z - Destination.Z);
+        };
+        const bool bPursuing = ReviveApproach.Active(ApproachTime) && GetReviveTargetPawn() == Downed;
+        if (FCoreChapterOneReviveApproach::YieldTo(Cost(LocationOf(Pawn)), Cost(LocationOf(OtherPawn)), bPursuing, BotIndex, Teammate->GetBotIndex()))
         {
             return true;
         }
@@ -12702,7 +12724,7 @@ bool FCoreAthenaBotController::ReviveTeammate(float Now)
     const bool bThreat = IsUnderThreat(Now) || (CurrentTarget.Get() && bHasVisualLineOfSightOnTarget)
         || ((InStorm(Pawn) || InStorm(TargetPawn())) && !(PlayerTarget && CanReviveInStorm(PlayerTarget, Now)));
     const bool bTargetValid = (Target ? Target->IsAlive() && Target->IsDBNO() && Target->GetPawn()
-        : PlayerTarget && PlayerTarget->bIsDBNO && !PlayerTarget->bIsDying && !PlayerTarget->IsPendingKill()) && (IsReviving() || !IsBeingRevivedByOther(TargetPawn()));
+        : PlayerTarget && PlayerTarget->bIsDBNO && !PlayerTarget->bIsDying && !PlayerTarget->IsPendingKill()) && (IsReviving() || !IsBeingRevivedByOther(TargetPawn(), Now));
     if (!bTargetValid || bThreat)
     {
         if ((Target || PlayerTarget) && ReviveDoneAt > 0.0f)
@@ -12732,9 +12754,11 @@ bool FCoreAthenaBotController::ReviveTeammate(float Now)
             {
                 return 1e9f;
             }
-            const float Distance = Dist2D(LocationOf(Downed), Location);
+            const FVector Destination = LocationOf(Downed);
+            const float Horizontal = Dist2D(Destination, Location);
+            const float Distance = Manager->UseChapterOneDecisions() ? FCoreChapterOneReviveApproach::Cost(Horizontal, Destination.Z - Location.Z) : Horizontal;
             const bool bInTime = Distance < 6000.0f || Distance / 500.0f < Downed->GetHealth() / BleedPerSecond;
-            return bInTime && IsOkToReachLocation(LocationOf(Downed), Now) && !IsBeingRevivedByOther(Downed) ? Distance : 1e9f;
+            return bInTime && IsOkToReachLocation(Destination, Now) && !IsBeingRevivedByOther(Downed, Now) ? Distance : 1e9f;
         };
         for (FCoreAthenaBotController* Teammate : Manager->TeammatesOf(this))
         {
@@ -12760,6 +12784,7 @@ bool FCoreAthenaBotController::ReviveTeammate(float Now)
         {
             return false;
         }
+        ReviveApproach = {};
         ReviveTarget = Target;
         RevivePlayer = PlayerTarget;
         ReviveDoneAt = 0.0f;
@@ -12779,9 +12804,14 @@ bool FCoreAthenaBotController::ReviveTeammate(float Now)
             EndReviveInteraction();
         }
         ReviveDoneAt = 0.0f;
+        if (Manager->UseChapterOneDecisions() && !InStorm(Pawn) && !InStorm(Downed))
+        {
+            ReviveApproach.Observe(Now, FCoreChapterOneReviveApproach::Cost(Dist2D(DownedLocation, Location), DownedLocation.Z - Location.Z));
+        }
         MoveTowards(DownedLocation, Now, 120.0f);
         return true;
     }
+    ReviveApproach = {};
     StopMoving();
     FaceTowards(DownedLocation, Now, 1.0f);
     // With an enemy about a moment ago it boxes the two of them in first (Core's: Epic's bunker evaluator does so for a

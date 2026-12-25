@@ -75,4 +75,27 @@ int main()
     assert(Changed.Take(0) && Changed.Draw(0) == 2 && Changed.Draw(0) == -1);
     std::puts("Skill mix: 0-100 bots, 32 seeds, 10 panel levels and changed lobby passed.");
 
+    using Approach = FCoreChapterOneReviveApproach;
+    static_assert(Approach::Cost(0, 1000) > Approach::Cost(500, 20));
+    static_assert(Approach::Cost(90, -1000) == Approach::Cost(90, 1000));
+    static_assert(Approach::Cost(125, 200) == 125);
+    Approach Helper;
+    assert(!Helper.Active(0));
+    Helper.Observe(10, 2500);
+    assert(Helper.Active(10.2f));
+    assert(!Helper.Active(11.1f));
+    Helper.Observe(11, 2490);
+    Helper.Observe(12, 2510);
+    Helper.Observe(13.1f, 2490);
+    assert(!Helper.Active(13.1f));
+    Helper.Observe(13.2f, 2350);
+    assert(Helper.Active(13.2f));
+    assert(Approach::YieldTo(1700, 1200, false, 1, 2));
+    assert(!Approach::YieldTo(1200, 1700, false, 2, 1));
+    assert(Approach::YieldTo(1200, 1300, false, 1, 2));
+    assert(!Approach::YieldTo(1200, 1300, true, 1, 2));
+    assert(Approach::YieldTo(1300, 1200, true, 2, 1));
+    assert(!Approach::YieldTo(120, 330, false, 2, 1));
+    std::puts("Revive: floor access, approach expiry, handover and stable tie breaking passed.");
+
 }

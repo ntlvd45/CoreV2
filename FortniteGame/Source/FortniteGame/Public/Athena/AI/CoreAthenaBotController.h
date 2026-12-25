@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Athena/AI/CoreChapterOneBotDecisions.h"
 #include "Containers/Array.h"
 #include "Containers/Map.h"
 #include "Containers/UnrealString.h"
@@ -972,7 +973,7 @@ private:
     void EndReviveInteraction();
     bool IsReviving() const { return ReviveDoneAt > 0.0f; }
     AFortPlayerPawnAthena* GetReviveTargetPawn() const;
-    bool IsBeingRevivedByOther(AFortPlayerPawnAthena* Downed) const;
+    bool IsBeingRevivedByOther(AFortPlayerPawnAthena* Downed, float ApproachTime = -1.0f) const;
     bool StayWithTeam(float Now);
     // A bot in a player's squad goes to the map marker one of its players placed (FCoreAthenaBotManager::
     // GetSquadMapMarker), out of a fight, healing, reviving and the storm, takes what lies close by there, then plays on
@@ -1286,6 +1287,7 @@ private:
     // A downed player teammate the bot is reviving (a bot on a player's team), instead of ReviveTarget.
     TWeakObjectPtr<AFortPlayerPawnAthena> RevivePlayer;
     float ReviveDoneAt = 0.0f;
+    FCoreChapterOneReviveApproach ReviveApproach;
     // The downed pawn whose "being revived" state the bot's revive started (BeginReviveInteraction).
     TWeakObjectPtr<AFortPlayerPawnAthena> ReviveInteractionPawn;
     // The bot's pawn shows the revive's interaction animation (AFortPlayerPawn::StartItemInteractionAbility), which
