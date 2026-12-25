@@ -1632,6 +1632,7 @@ private:
     bool bHasFacePoint = false;
     bool bHasFacingYaw = false;
     float FacingYaw = 0.0f;
+    float FacingPitch = 0.0f;
     // Strafing input eased between directions (StrafeSign is where it heads).
     float StrafeAmount = 0.0f;
     float LastStrafeTime = 0.0f;

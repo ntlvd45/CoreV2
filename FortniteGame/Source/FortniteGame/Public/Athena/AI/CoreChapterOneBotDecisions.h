@@ -90,6 +90,13 @@ struct FCoreChapterOneDefense
 
 struct FCoreChapterOnePosition
 {
+    static constexpr float TurnPitch(float Current, float Desired, float Seconds, bool bFocused)
+    {
+        const float Target = Desired < -80.0f ? -80.0f : Desired > 80.0f ? 80.0f : Desired;
+        const float Step = (bFocused ? 240.0f : 100.0f) * (Seconds < 0.0f ? 0.0f : Seconds > 0.1f ? 0.1f : Seconds);
+        return Target < Current - Step ? Current - Step : Target > Current + Step ? Current + Step : Target;
+    }
+
     static constexpr bool NeedsCover(float Skill, float Health, float Distance, float SinceHit, float ReloadLeft, float VisibleFor)
     {
         if (Skill < 1000.0f || Distance < 900.0f || Distance > 5500.0f || VisibleFor < 0.25f)

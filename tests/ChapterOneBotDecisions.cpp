@@ -34,6 +34,12 @@ static void TestPositioning()
     static_assert(Tactics::Choose(2200, 120, 1800, 1800, 3, false, true, false, false, false, false, 2) == Action::Fight);
     static_assert(Tactics::Choose(500, 120, 1800, 1800, 1, true, true, true, false, false, true, 2) == Action::Fight);
     using Move = FCoreChapterOnePosition;
+    static_assert(Move::TurnPitch(0, 60, 0.5f, true) == 24);
+    static_assert(Move::TurnPitch(0, -60, 0.1f, true) == -24);
+    static_assert(Move::TurnPitch(5, 0, 0.1f, false) == 0);
+    static_assert(Move::TurnPitch(-75, -100, 0.1f, true) == -80);
+    static_assert(Move::TurnPitch(75, 100, 0.1f, true) == 80);
+    static_assert(Move::TurnPitch(0, 70, -1, true) == 0);
     static_assert(Move::NeedsCover(1300, 60, 2000, 1, 0, 1));
     static_assert(Move::NeedsCover(1300, 150, 2000, 10, 1.5f, 1));
     static_assert(!Move::NeedsCover(1300, 150, 2000, 10, 1, 1));

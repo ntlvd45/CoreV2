@@ -10290,6 +10290,7 @@ void FCoreAthenaBotController::UpdateFacing(float Now, float DeltaSeconds)
     if (!bHasFacingYaw)
     {
         FacingYaw = static_cast<FRotator>(AIController->ControlRotation).Yaw;
+        FacingPitch = 0.0f;
         bHasFacingYaw = true;
     }
     // What it wants to look at: the point it was given (a target, a chest), else the way it moves, else its goal.
@@ -10338,6 +10339,42 @@ void FCoreAthenaBotController::UpdateFacing(float Now, float DeltaSeconds)
         FacingYaw = FMath::Fmod(FacingYaw + 540.0f, 360.0f) - 180.0f;
     }
     const float Radians = FacingYaw * (3.1415926535897932f / 180.0f);
+    if (State == ECoreAthenaBotState::Landed && Manager->UseChapterOneDecisions())
+    {
+        // FacePoint already includes tracking lag and aim error. Do not query a
+        // hidden pawn or feed the smoothed view back into the shot calculation.
+        float DesiredPitch = 0.0f;
+        const bool bFocus = bLookAtHeardSound || (bHasFacePoint && Now < FacePointUntil);
+        if (bFocus || (Speed2D <= 150.0f && bHasMoveGoal))
+        {
+            const FVector& Point = bLookAtHeardSound ? HeardSoundLookatLocation : bFocus ? FacePoint : MoveGoal;
+            const float Height = Point.Z - Location.Z - (bFocus ? 60.0f : 0.0f);
+            DesiredPitch = FMath::Atan2(Height, FMath::Max(30.0f, Dist2D(Location, Point))) * 57.29578f;
+            if (!bFocus)
+            {
+                DesiredPitch = FMath::Clamp(DesiredPitch, -18.0f, 18.0f);
+            }
+        }
+        else if (Speed2D > 150.0f)
+        {
+            DesiredPitch = FMath::Clamp(FMath::Atan2(Velocity.Z, Speed2D) * 57.29578f, -18.0f, 18.0f);
+        }
+        FacingPitch = FCoreChapterOnePosition::TurnPitch(FacingPitch, DesiredPitch, DeltaSeconds, bFocus);
+        const float Elevation = FacingPitch * (3.1415926535897932f / 180.0f);
+        const float Horizontal = FMath::Cos(Elevation) * 1000.0f;
+        AIController->SetFocalPoint(Location + FVector(FMath::Cos(Radians) * Horizontal, FMath::Sin(Radians) * Horizontal,
+            60.0f + FMath::Sin(Elevation) * 1000.0f));
+
+        // AAIController can flatten a point focus. Supply the actual view rotation
+        // for the pawn's replicated pitch, leaving replication cadence to the engine.
+        const FRotator Current = AIController->ControlRotation;
+        const float PitchError = FMath::Fmod(Current.Pitch - FacingPitch + 540.0f, 360.0f) - 180.0f;
+        if (FMath::Abs(PitchError) > 0.35f)
+        {
+            AIController->SetControlRotation(FRotator(FacingPitch, FacingYaw, 0.0f));
+        }
+        return;
+    }
     const float Z = bLookAtHeardSound ? Location.Z + 60.0f : bHasFacePoint && Now < FacePointUntil ? FacePoint.Z : Location.Z + 60.0f;
     AIController->SetFocalPoint(FVector(Location.X + FMath::Cos(Radians) * 1000.0f, Location.Y + FMath::Sin(Radians) * 1000.0f, Z));
 #endif
