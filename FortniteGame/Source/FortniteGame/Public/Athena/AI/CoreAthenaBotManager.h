@@ -555,6 +555,7 @@ private:
     bool bNativeBotsSettled = false;
     bool bEnabled = false;
     bool bChapterOneDecisions = false;
+    bool bMixBotSkills = false;
     bool bHasSettings = false;
     // The panel's last Force player AIs / Fill switch, which bEnabled doesn't keep on builds with Epic's own bots.
     bool bSettingsEnabled = false;

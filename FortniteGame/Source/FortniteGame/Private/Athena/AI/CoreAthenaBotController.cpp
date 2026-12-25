@@ -2484,8 +2484,9 @@ void FCoreAthenaBotController::AssignDisplayName(const FString& Name)
     State->ForceNetUpdate();
 }
 
-void FCoreAthenaBotController::InitializeSkills(int32_t Level)
+void FCoreAthenaBotController::InitializeSkills(int32_t Level, int32_t InSkillBand)
 {
+    SkillBand = InSkillBand;
     // 21.40's AFortAthenaAIBotController::InitializeSkills.
     AIBotSkills = FCoreAthenaBotManager::SkillsForLevel(Level);
     AIBotSkills.Perception = PerceptionSkillsAt(AIBotSkills.SkillLevel);

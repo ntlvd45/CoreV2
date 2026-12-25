@@ -29,4 +29,50 @@ int main()
     static_assert(Rules::StormDelay(6, 1, 15) == 6);
     static_assert(Rules::StormDelay(30, 2, 15) == 15);
     std::puts("Chapter 1: build boundaries, loot selection and storm delay passed.");
+    // The final lobby may be smaller than requested. Taking the survivors first must
+    // preserve their profiles wherever possible and fill only the remaining places.
+    for (int32_t Count = 0; Count <= 100; ++Count)
+    {
+        for (uint32_t Seed = 1; Seed <= 32; ++Seed)
+        {
+            FCoreChapterOneSkillPool Pool(Count);
+            int32_t Totals[4] = {};
+            uint32_t Roll = Seed;
+            for (int32_t Slot = 0; Slot < Count; ++Slot)
+            {
+                Roll = Roll * 1664525u + 1013904223u;
+                const int32_t Band = Pool.Draw(Roll);
+                assert(Band >= 0 && Band < 4);
+                ++Totals[Band];
+                for (int32_t Level = 1; Level <= 10; ++Level)
+                {
+                    const int32_t Skill = Pool.Level(Band, Level, Roll);
+                    assert(Skill >= 1 && Skill <= 10);
+                    if (Level == 5)
+                    {
+                        constexpr int32_t Min[] = { 2, 4, 7, 9 };
+                        constexpr int32_t Max[] = { 3, 6, 8, 10 };
+                        assert(Skill >= Min[Band] && Skill <= Max[Band]);
+                    }
+                }
+            }
+            assert(Pool.Draw(0) == -1);
+            constexpr int32_t Weights[] = { 20, 50, 25, 5 };
+            for (int32_t Band = 0; Band < 4; ++Band)
+            {
+                const int32_t Error = Totals[Band] * 100 - Weights[Band] * Count;
+                assert(Error > -100 && Error < 100);
+            }
+            if (Count == 99)
+            {
+                assert(Totals[0] == 20 && Totals[1] == 49 && Totals[2] == 25 && Totals[3] == 5);
+            }
+        }
+    }
+    FCoreChapterOneSkillPool Changed(4);
+    assert(!Changed.Take(-1) && !Changed.Take(4));
+    assert(Changed.Take(1) && Changed.Take(1) && !Changed.Take(1));
+    assert(Changed.Take(0) && Changed.Draw(0) == 2 && Changed.Draw(0) == -1);
+    std::puts("Skill mix: 0-100 bots, 32 seeds, 10 panel levels and changed lobby passed.");
+
 }

@@ -1044,6 +1044,7 @@ void FCoreAthenaBotManager::SetSettings(bool bInEnabled, const FCoreAthenaBotSet
     Settings = InSettings;
     bChapterOneDecisions = bEnabled && FCoreChapterOneBotDecisions::Enabled(Packed::Changelist(), Configuration::Get().IsBattleRoyale(),
         AFortPlayerControllerAthena::IsCreativeMatch(GetGameMode()), FParse::Param(FCommandLine::Get(), TEXT("CoreClassicBots")));
+    bMixBotSkills = bChapterOneDecisions && !FParse::Param(FCommandLine::Get(), TEXT("CoreUniformBotSkill"));
     if (bEnabled)
     {
         // The match's bots are on: their update starts, and runs until the match ends (Tick).
@@ -2663,7 +2664,24 @@ bool FCoreAthenaBotManager::RegisterBot(float Now, uint8_t Team, uint8_t Squad, 
     }
     Bot->AssignDisplayName(Name);
     PlaceBotOnTeam(Bot.Get());
-    Bot->InitializeSkills(Settings.Level);
+    if (bMixBotSkills)
+    {
+        // Count only current assignments. Surplus bots may have left since the previous spawn.
+        FCoreChapterOneSkillPool Pool(FMath::Max(LastWantedTotal, PlayerBots.Num() + 1));
+        for (const auto& Existing : PlayerBots)
+        {
+            if (Existing->IsInMatch())
+            {
+                Pool.Take(Existing->GetSkillBand());
+            }
+        }
+        const int32_t Band = Pool.Draw(FMath::Rand());
+        Bot->InitializeSkills(Pool.Level(Band, Settings.Level, FMath::Rand()), Band);
+    }
+    else
+    {
+        Bot->InitializeSkills(Settings.Level);
+    }
     // Its look, chosen and loaded ahead (PrepareBotLoadouts).
     if (LoadoutLoads.Num() > 0)
     {
@@ -2748,6 +2766,27 @@ void FCoreAthenaBotManager::OnAircraftPhaseStarted(float Now)
 {
 #if WITH_SERVER_CODE
     bAircraftStarted = true;
+    if (bMixBotSkills)
+    {
+        // The bus locks the real roster. Only reassign excess profiles after a late join or a short warmup.
+        const FCoreChapterOneSkillPool Quotas(GetAliveBotCount());
+        FCoreChapterOneSkillPool Pool = Quotas;
+        TArray<FCoreAthenaBotController*> Excess;
+        for (const auto& Bot : PlayerBots)
+        {
+            if (Bot->IsInMatch() && !Pool.Take(Bot->GetSkillBand()))
+            {
+                Excess.Add(Bot.Get());
+            }
+        }
+        for (FCoreAthenaBotController* Bot : Excess)
+        {
+            const int32_t Band = Pool.Draw(FMath::Rand());
+            Bot->InitializeSkills(Pool.Level(Band, Settings.Level, FMath::Rand()), Band);
+        }
+        UE_LOG(LogAthenaBots, Log, TEXT("Chapter 1 bot profiles: %d beginner, %d regular, %d advanced, %d expert, base level %d, %d reassigned"),
+            Quotas.Remaining[0], Quotas.Remaining[1], Quotas.Remaining[2], Quotas.Remaining[3], Settings.Level, Excess.Num());
+    }
     AFortGameModeAthena* Athena = GetGameMode();
     AFortGameStateAthena* GameState = AthenaGameStateOf(Athena);
     AFortAthenaAircraft* Aircraft = nullptr;

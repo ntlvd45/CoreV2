@@ -542,7 +542,8 @@ public:
     UObject* GetLoadoutCharacter() const { return LoadoutCharacter; }
 
     void AssignDisplayName(const FString& Name);
-    void InitializeSkills(int32_t Level);
+    void InitializeSkills(int32_t Level, int32_t InSkillBand = -1);
+    int32_t GetSkillBand() const { return SkillBand; }
     // Spawns the warmup pawn at Location and possesses it.
     bool SpawnPawnAt(const FVector& Location, float Yaw, bool bSkydive);
     // The bus has left: the warmup pawn goes, the bot rides the aircraft until its jump.
@@ -1140,6 +1141,7 @@ private:
     TWeakObjectPtr<AAIController> Controller;
     TWeakObjectPtr<AFortPlayerPawnAthena> PlayerBotPawn;
     int32_t BotIndex = 0;
+    int32_t SkillBand = -1;
     uint8_t Team = 0;
     uint8_t Squad = 0;
     bool bOnPlayersTeam = false;

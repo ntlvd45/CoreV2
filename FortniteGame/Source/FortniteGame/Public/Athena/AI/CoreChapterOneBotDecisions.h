@@ -28,3 +28,85 @@ struct FCoreChapterOneBotDecisions
         return StuckSeconds < SpareTime ? StuckSeconds : SpareTime;
     }
 };
+
+
+// Draw without replacement. A changed roster can keep its existing assignments up to each quota.
+struct FCoreChapterOneSkillPool
+{
+    static constexpr int32_t NumBands = 4;
+    int32_t Remaining[NumBands] = {};
+
+    explicit FCoreChapterOneSkillPool(int32_t Count)
+    {
+        constexpr int32_t Percent[NumBands] = { 20, 50, 25, 5 };
+        static_assert(Percent[0] + Percent[1] + Percent[2] + Percent[3] == 100);
+        int32_t Fractions[NumBands] = {};
+        int32_t Left = Count;
+        for (int32_t Band = 0; Band < NumBands; ++Band)
+        {
+            Remaining[Band] = Count * Percent[Band] / 100;
+            Fractions[Band] = Count * Percent[Band] % 100;
+            Left -= Remaining[Band];
+        }
+        // Largest remainders, with a stable tie break for small lobbies.
+        while (Left-- > 0)
+        {
+            int32_t Best = 0;
+            for (int32_t Band = 1; Band < NumBands; ++Band)
+            {
+                if (Fractions[Band] > Fractions[Best])
+                {
+                    Best = Band;
+                }
+            }
+            ++Remaining[Best];
+            Fractions[Best] = -1;
+        }
+    }
+
+    bool Take(int32_t Band)
+    {
+        if (Band < 0 || Band >= NumBands || Remaining[Band] <= 0)
+        {
+            return false;
+        }
+        --Remaining[Band];
+        return true;
+    }
+
+    int32_t Draw(uint32_t Roll)
+    {
+        int32_t Total = 0;
+        for (int32_t Slots : Remaining)
+        {
+            Total += Slots;
+        }
+        if (Total <= 0)
+        {
+            return -1;
+        }
+        int32_t Slot = static_cast<int32_t>(Roll % static_cast<uint32_t>(Total));
+        for (int32_t Band = 0; Band < NumBands; ++Band)
+        {
+            if (Slot < Remaining[Band])
+            {
+                --Remaining[Band];
+                return Band;
+            }
+            Slot -= Remaining[Band];
+        }
+        return -1;
+    }
+
+    static int32_t Level(int32_t Band, int32_t Base, uint32_t Roll)
+    {
+        if (Band < 0 || Band >= NumBands)
+        {
+            return Base;
+        }
+        // At the panel default of 5: 2-3, 4-6, 7-8, 9-10. The panel shifts the whole lobby.
+        constexpr int32_t Offset[NumBands] = { -3, -1, 2, 4 };
+        const int32_t Value = Base + Offset[Band] + static_cast<int32_t>(Roll % (Band == 1 ? 3u : 2u));
+        return Value < 1 ? 1 : Value > 10 ? 10 : Value;
+    }
+};
