@@ -245,6 +245,15 @@ static void TestSquadLoot()
 
 int main()
 {
+    static_assert(!Rules::FollowPlayer(1400, 0, false, true, true));
+    static_assert(Rules::FollowPlayer(1401, 0, false, true, true));
+    static_assert(Rules::FollowPlayer(950, 0, true, true, false));
+    static_assert(!Rules::FollowPlayer(650, 0, true, true, true));
+    static_assert(Rules::FollowPlayer(100, 384, false, true, true));
+    static_assert(!Rules::FollowPlayer(100, 384, false, true, false));
+    static_assert(!Rules::FollowPlayer(2000, 0, false, false, true));
+    static_assert(Rules::FollowPlayer(2600, 0, false, false, true));
+    static_assert(Rules::FollowPlayer(41000, 0, false, true, true));
     static_assert(!Rules::NeedsFloorChange(false, 768));
     static_assert(!Rules::NeedsFloorChange(true, 200));
     static_assert(Rules::NeedsFloorChange(true, 384));

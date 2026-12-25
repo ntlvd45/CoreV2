@@ -197,6 +197,16 @@ struct FCoreChapterOneBotDecisions
         return bInteraction && (Height > 200.0f || Height < -200.0f);
     }
 
+    static constexpr bool FollowPlayer(float Distance, float Height, bool bReturning, bool bArmed, bool bNavigation)
+    {
+        // Leave room to loot the next house, but close the gap before resuming a detour.
+        if (!bReturning && !bArmed && Distance <= 2500.0f)
+        {
+            return false;
+        }
+        return Distance > (bReturning ? 650.0f : 1400.0f) || NeedsFloorChange(bNavigation, Height);
+    }
+
     static constexpr bool TryFloorPath(bool bEnabled, bool bNavigation, float Age)
     {
         return bEnabled && bNavigation && Age >= 0.0f && Age <= 8.0f;

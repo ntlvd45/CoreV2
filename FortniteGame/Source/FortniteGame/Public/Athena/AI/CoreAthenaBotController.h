@@ -982,7 +982,7 @@ private:
     bool IsReviving() const { return ReviveDoneAt > 0.0f; }
     AFortPlayerPawnAthena* GetReviveTargetPawn() const;
     bool IsBeingRevivedByOther(AFortPlayerPawnAthena* Downed, float ApproachTime = -1.0f) const;
-    bool StayWithTeam(float Now);
+    bool StayWithTeam(float Now, bool bPlayerOnly = false);
     // A bot in a player's squad goes to the map marker one of its players placed (FCoreAthenaBotManager::
     // GetSquadMapMarker), out of a fight, healing, reviving and the storm, takes what lies close by there, then plays on
     // from there until the marker is moved. One in the storm is left until the circle reaches it.

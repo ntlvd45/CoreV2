@@ -4101,6 +4101,13 @@ void FCoreAthenaBotController::Tick(float Now, float DeltaSeconds)
         {
             Intent = L"marker";
         }
+        // A player's squad should move with them even if the next chest or tree is still in range.
+        // Explicit pings, fighting, survival and revives above keep priority.
+        else if (bOnPlayersTeam && Manager->UseChapterOneDecisions() && StayWithTeam(Now, true))
+        {
+            SetGoal(ECoreAthenaBotGoal::Regroup, Now);
+            Intent = L"regroup";
+        }
         // The spoils of the enemy it just eliminated.
         else if (LootElimination(Now))
         {
@@ -8721,9 +8728,7 @@ void FCoreAthenaBotController::Wander(float Now)
         {
             Around = FVector(Location.X + (Center.X - Location.X) * 0.3f, Location.Y + (Center.Y - Location.Y) * 0.3f, Location.Z);
         }
-        // A bot on a player's team stays with its players (StayWithTeam calls it back past 25 m): it wanders around the
-        // nearest one standing, within 10 m of them. Onwards, it went out 25 m, was called back, and went out again: back
-        // and forth by its player (CoreV2 #264).
+        // Keep wandering inside the regroup radius so the bot doesn't keep calling itself back (#264).
         bool bByPlayer = false;
         if (State != ECoreAthenaBotState::Warmup)
         {
@@ -8740,7 +8745,7 @@ void FCoreAthenaBotController::Wander(float Now)
         }
         if (bByPlayer)
         {
-            Range = 1800.0f;
+            Range = Manager->UseChapterOneDecisions() ? 1000.0f : 1800.0f;
         }
         // On the ground, onwards: the next goal within 60 degrees of the way it was going (a random one each time sent it
         // back the way it came), turned back towards the middle of the safe zone near its edge.
@@ -10135,7 +10140,7 @@ bool FCoreAthenaBotController::IsTakenByTeammate(const void* Object) const
 
 bool FCoreAthenaBotController::GetSquadLeash(FVector& OutAround, float& OutRadius) const
 {
-    // 🟡 40 m: a house or two from its player, so it still reaches them in a few seconds (it regroups past 25 m).
+    // Keep Chapter 1 loot inside the regroup radius. Classic bots can search a house or two away.
     const FVector Location = LastKnownPosition;
     float Nearest = 1e9f;
     for (AFortPlayerPawnAthena* Player : Manager->PlayerTeammatesOf(this))
@@ -10146,7 +10151,7 @@ bool FCoreAthenaBotController::GetSquadLeash(FVector& OutAround, float& OutRadiu
             OutAround = LocationOf(Player);
         }
     }
-    OutRadius = 4000.0f;
+    OutRadius = Manager->UseChapterOneDecisions() ? 1400.0f : 4000.0f;
     return Nearest < 1e9f;
 }
 
@@ -13869,7 +13874,7 @@ void FCoreAthenaBotController::OnRevived()
     StopMoving();
 }
 
-bool FCoreAthenaBotController::StayWithTeam(float Now)
+bool FCoreAthenaBotController::StayWithTeam(float Now, bool bPlayerOnly)
 {
 #if WITH_SERVER_CODE
     // Teammates stick together (the community list): a bot with nothing to do rejoins the nearest teammate standing when
@@ -13898,6 +13903,25 @@ bool FCoreAthenaBotController::StayWithTeam(float Now)
         }
     }
     const bool bToPlayer = Best < 1e9f;
+    if (bPlayerOnly && !bToPlayer)
+    {
+        return false;
+    }
+    const bool bFollowPlayer = bToPlayer && Manager->UseChapterOneDecisions();
+    if (bFollowPlayer && (!FCoreChapterOneBotDecisions::FollowPlayer(Best, TeammateLocation.Z - Location.Z,
+        Goal == ECoreAthenaBotGoal::Regroup, HasUsableWeapon(), Manager->HasNavigation()) || Manager->IsBehindBarrier(Location, TeammateLocation)))
+    {
+        return false;
+    }
+    if (bFollowPlayer)
+    {
+        // Release claims and cancel the hold timer. A different chest needs its own search.
+        LootTarget = nullptr;
+        LootInteractionTarget = nullptr;
+        ContainerTarget = nullptr;
+        SearchUntil = 0.0f;
+        bHasWanderGoal = false;
+    }
     for (FCoreAthenaBotController* Teammate : bToPlayer ? TArray<FCoreAthenaBotController*>() : Manager->TeammatesOf(this))
     {
         if (Teammate->GetState() != ECoreAthenaBotState::Landed || Teammate->IsDBNO() || !Teammate->GetPawn())
@@ -13916,7 +13940,7 @@ bool FCoreAthenaBotController::StayWithTeam(float Now)
     // the circle shrinks or there is no more time to go in from there. It ran out to them and back in, over and over.
     SafeLocationCheckInputData SafeLocation;
     PrepareSafeLocationBatchCheck(SafeLocation, Now);
-    if (bToPlayer && Best < 40000.0f && SafeLocation.bHasSafeZone && Dist2D(TeammateLocation, SafeLocation.CurrentCenter) > SafeLocation.CurrentRadius)
+    if (bToPlayer && (bFollowPlayer || Best < 40000.0f) && SafeLocation.bHasSafeZone && Dist2D(TeammateLocation, SafeLocation.CurrentCenter) > SafeLocation.CurrentRadius)
     {
         const auto NearestInside = [&TeammateLocation](const FVector& Center, float Radius)
         {
@@ -13930,6 +13954,11 @@ bool FCoreAthenaBotController::StayWithTeam(float Now)
         }
         bHasWanderGoal = false;
         MoveTowards(WaitLocation, Now, 150.0f);
+        return true;
+    }
+    if (bFollowPlayer)
+    {
+        MoveTowards(TeammateLocation, Now, 550.0f, true);
         return true;
     }
     // Once on its way back, it goes all the way (it stopped at 25 m, wandered off and came back).
