@@ -4,6 +4,15 @@
 
 struct FCoreChapterOnePosition
 {
+    static constexpr bool NeedsCover(float Skill, float Health, float Distance, float SinceHit, float ReloadLeft, float VisibleFor)
+    {
+        if (Skill < 1000.0f || Distance < 900.0f || Distance > 5500.0f || VisibleFor < 0.25f)
+        {
+            return false;
+        }
+        return (SinceHit >= 0.0f && SinceHit < 2.0f && Health < 100.0f) || ReloadLeft > 1.0f;
+    }
+
     static constexpr bool CanFlank(float Skill, float Health, float Distance, float Height, float VisibleFor, float SinceHit)
     {
         return Skill >= 1000.0f && Health >= 100.0f && Distance >= 1400.0f && Distance <= 4200.0f

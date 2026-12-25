@@ -8,6 +8,13 @@ using Rules = FCoreChapterOneBotDecisions;
 static void TestPositioning()
 {
     using Move = FCoreChapterOnePosition;
+    static_assert(Move::NeedsCover(1300, 60, 2000, 1, 0, 1));
+    static_assert(Move::NeedsCover(1300, 150, 2000, 10, 1.5f, 1));
+    static_assert(!Move::NeedsCover(1300, 150, 2000, 10, 1, 1));
+    static_assert(!Move::NeedsCover(1300, 60, 2000, 2, 0, 1));
+    static_assert(!Move::NeedsCover(1300, 60, 500, 1, 0, 1));
+    static_assert(!Move::NeedsCover(1300, 60, 2000, 1, 0, 0.1f));
+    static_assert(!Move::NeedsCover(600, 60, 2000, 1, 0, 1));
     static_assert(Move::CanFlank(1300, 100, 1600, 0, 1, 2));
     static_assert(!Move::CanFlank(600, 150, 1600, 0, 1, 2));
     static_assert(!Move::CanFlank(1300, 99, 1600, 0, 1, 2));

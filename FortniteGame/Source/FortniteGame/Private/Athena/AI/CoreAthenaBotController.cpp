@@ -2693,6 +2693,8 @@ bool FCoreAthenaBotController::SpawnPawnAt(const FVector& Location, float Yaw, b
     bPathFollowing = false;
     bRegisteredInvoker = false;
     bLoggedMovement = false;
+    CoverMoveUntil = CoverWaitUntil = NextCoverSearch = 0.0f;
+    CoverThreat = nullptr;
     FlankUntil = FlankReservedUntil = NextFlankTime = 0.0f;
     FlankTarget = nullptr;
     if (Manager->UseChapterOneDecisions())
@@ -4864,8 +4866,19 @@ void FCoreAthenaBotController::UpdateCurrentTarget(float Now)
         TargetForgetDistance = RollWithDeviation(Perception.ThreatLKPForgetDistance, Perception.ThreatLKPForgetDistanceDeviation);
         TargetLoseSightTime = RollWithDeviation(Perception.LoseSightTime, Perception.LoseSightRandomDeviation);
     }
+    if (bRescueNearby)
+    {
+        // Do not immediately start another retreat while a nearby squadmate is down.
+        NextCoverSearch = FMath::Max(NextCoverSearch, Now + 0.5f);
+        CoverWaitUntil = 0.0f;
+    }
+    if (CoverMoveUntil > 0.0f && (!NewTarget || NewTarget != CoverThreat.Get() || bRescueNearby || NewTarget->bIsDBNO))
+    {
+        CoverMoveUntil = 0.0f;
+        StopMoving();
+    }
     const bool bWasFlanking = FlankUntil > 0.0f;
-    if (bRememberSight && bInSight && !bTeammateDown && State == ECoreAthenaBotState::Landed
+    if (bRememberSight && bInSight && !bTeammateDown && Now >= CoverMoveUntil && State == ECoreAthenaBotState::Landed
         && (SquadBots.Num() > 0 || SquadPlayers.Num() > 0))
     {
         PlanFlank(Now, NewTarget, SquadBots, SquadPlayers);
@@ -6951,6 +6964,88 @@ bool FCoreAthenaBotController::MoveToFlank(float Now, AFortPawn* Enemy, const FV
     return true;
 }
 
+bool FCoreAthenaBotController::SeekCombatCover(float Now, AFortPawn* Enemy, const FVector& Here, const FVector& Threat)
+{
+#if WITH_SERVER_CODE
+    AFortPlayerPawnAthena* Pawn = GetPawn();
+    if (!Pawn || Enemy->bIsDBNO || bHeadingForSafeZone || IsReviving() || HealingItem || Now < ClimbEndTime || Now < HideEndTime)
+    {
+        CoverMoveUntil = 0.0f;
+        return false;
+    }
+
+    const FVector Head(0.0f, 0.0f, 60.0f);
+    if (CoverMoveUntil > 0.0f)
+    {
+        const float Remaining = Dist2D(Here, CoverGoal);
+        if (Enemy != CoverThreat.Get() || !FCoreChapterOnePosition::KeepMoving(Now, CoverMoveUntil, CoverProgress, Remaining))
+        {
+            CoverMoveUntil = 0.0f;
+            StopMoving();
+            // The piece may have been destroyed on the way. Only hold when it still breaks sight.
+            if (Enemy == CoverThreat.Get() && Remaining <= 90.0f && IsBlocked(Pawn, Here + Head, Threat + Head))
+            {
+                CoverEndTime = FMath::Max(CoverEndTime, Now + RandomRange(3.0f, 4.5f));
+                // Perception refreshes every quarter second. Don't immediately step back out.
+                CoverWaitUntil = Now + 0.3f;
+                return false;
+            }
+            return false;
+        }
+        if (Remaining < CoverRemaining - 40.0f)
+        {
+            CoverRemaining = Remaining;
+            CoverProgress = Now;
+        }
+        MoveTowards(CoverGoal, Now, 70.0f);
+        return true;
+    }
+
+    // A queued wall can fail. If the enemy is still in view after a perception update,
+    // a planned build alone is no reason to stay exposed.
+    if (!bHasVisualLineOfSightOnTarget || Now < NextCoverSearch || Now < FlankUntil
+        || (Now < CoverEndTime && Now - LastBuildTime < 0.5f)
+        || (Now - LastHurtTime >= 2.0f && ReloadUntil - Now <= 1.0f)
+        || !FCoreChapterOnePosition::NeedsCover(AIBotSkills.SkillLevel, Pawn->GetHealth() + Pawn->GetShield(),
+            Dist2D(Here, Threat), Now - LastHurtTime, ReloadUntil - Now, Now - TargetVisibleSince))
+    {
+        return false;
+    }
+    // Search only on a short decision cooldown. Prefer the closest side, then a deeper
+    // retreat. Both the head and the body must be hidden; another pawn isn't cover.
+    NextCoverSearch = Now + RandomRange(3.5f, 5.0f);
+    const FVector Away = Direction2D(Threat, Here);
+    const float First = StrafeSign > 0.0f ? -1.0f : 1.0f;
+    const FVector Chest(0.0f, 0.0f, 10.0f);
+    for (const float Range : { 350.0f, 650.0f })
+    {
+        for (const float Sign : { First, -First })
+        {
+            const FVector Spot = Here + RotateYaw(Away, 70.0f * Sign) * Range;
+            if (!IsBlocked(Pawn, Spot + Head, Threat + Head) || !IsBlocked(Pawn, Spot + Chest, Threat + Head)
+                || !CanStepTo(Here, Spot, Now))
+            {
+                continue;
+            }
+            StopMoving();
+            CoverThreat = Enemy;
+            CoverGoal = Spot;
+            CoverProgress = Now;
+            CoverRemaining = Range;
+            CoverMoveUntil = Now + 1.0f + Range / 350.0f;
+            MoveTowards(CoverGoal, Now, 70.0f);
+            static int32_t LoggedCoverMoves = 0;
+            if (LoggedCoverMoves++ < 15)
+            {
+                UE_LOG(LogAthenaBots, Log, TEXT("Chapter 1 cover: %s moves %.1f m behind cover"), *BotName, Range / 100.0f);
+            }
+            return true;
+        }
+    }
+#endif
+    return false;
+}
+
 bool FCoreAthenaBotController::RangeAttack(float Now)
 {
 #if WITH_SERVER_CODE
@@ -6999,9 +7094,18 @@ bool FCoreAthenaBotController::RangeAttack(float Now)
                 Pawn->bIsSkydiving ? L"yes" : L"no", Pawn->bIsParachuteOpen ? L"open" : L"closed");
         }
     }
-    // A player who boxed themselves in: the bot saw them a moment ago, and what blocks the view now is a player's
-    // build right around them. It keeps at them and shoots through the walls (a shot a build stops damages the piece),
-    // or swings its pickaxe at them, until they break.
+    const bool bToCover = bArmed && bCanFire && State == ECoreAthenaBotState::Landed && Manager->UseChapterOneDecisions()
+        && SeekCombatCover(Now, Target, Location, TargetLocation);
+    if ((bToCover && !bHasVisualLineOfSightOnTarget)
+        || (Now < CoverWaitUntil && bHasVisualLineOfSightOnTarget && Target == CoverThreat.Get() && !bHeadingForSafeZone))
+    {
+        StopFiring();
+        SetTargeting(false);
+        FaceTowards(TargetLocation + FVector(0.0f, 0.0f, 20.0f), Now, 0.5f);
+        return true;
+    }
+    // A player may have boxed up. Shots stopped by a build damage the piece. In Chapter 1
+    // the attempt is limited to the last observed position and a short window after losing sight.
     if (!bHasVisualLineOfSightOnTarget)
     {
         // Behind the cover it just built: it would walk round its own wall at once, or, with the target near, take that wall for
@@ -7223,6 +7327,10 @@ bool FCoreAthenaBotController::RangeAttack(float Now)
             }
         }
         MoveTowards(TargetLocation, Now, 80.0f);
+    }
+    else if (bToCover)
+    {
+        // Keep firing on the way to cover while the attacker is still visible.
     }
     else if (ClimbRamp(Now))
     {

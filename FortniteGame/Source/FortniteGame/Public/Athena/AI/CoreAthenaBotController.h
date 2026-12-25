@@ -765,6 +765,7 @@ private:
     // 8.30's _RangeAttack and _ManageWeapon, 21.40's _MeleeAttack.
     bool RangeAttack(float Now);
     bool CanStepTo(const FVector& From, const FVector& To, float Now) const;
+    bool SeekCombatCover(float Now, AFortPawn* Enemy, const FVector& Here, const FVector& Threat);
     void PlanFlank(float Now, AFortPawn* Enemy, const TArray<FCoreAthenaBotController*>& SquadBots, const TArray<AFortPlayerPawnAthena*>& SquadPlayers);
     bool MoveToFlank(float Now, AFortPawn* Enemy, const FVector& Here);
     // 21.40's UFortAthenaAIBotEvaluator_EvasiveManeuvers' overlays, run by RangeAttack while the bot fights a threat in
@@ -1211,6 +1212,14 @@ private:
     float NextFlankTime = 0.0f;
     float FlankProgress = 0.0f;
     float FlankRemaining = 0.0f;
+    // Moving to existing cover is separate from holding it (CoverEndTime).
+    TWeakObjectPtr<AFortPawn> CoverThreat;
+    FVector CoverGoal;
+    float CoverMoveUntil = 0.0f;
+    float CoverWaitUntil = 0.0f;
+    float NextCoverSearch = 0.0f;
+    float CoverProgress = 0.0f;
+    float CoverRemaining = 0.0f;
     // The last look for a drop on the strafe's side and behind.
     float NextStrafeProbe = 0.0f;
     bool bDropBeside = false;
