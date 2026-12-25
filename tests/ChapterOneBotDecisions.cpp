@@ -98,4 +98,19 @@ int main()
     assert(!Approach::YieldTo(120, 330, false, 2, 1));
     std::puts("Revive: floor access, approach expiry, handover and stable tie breaking passed.");
 
+    // Only close-range weapons with a ready, healthy shooter can use the shorter preferred range.
+    static_assert(Rules::PushRange(2000, 3000, 100, true, true) == 1600);
+    static_assert(Rules::PushRange(2000, 2000, 100, true, true) == 1800);
+    static_assert(Rules::PushRange(2000, 1000, 100, true, true) == 2000);
+    static_assert(Rules::PushRange(2000, 3000, 74, true, true) == 2000);
+    static_assert(Rules::PushRange(2000, 3000, 100, false, true) == 2000);
+    static_assert(Rules::PushRange(2000, 3000, 100, true, false) == 2000);
+    static_assert(Rules::PushRange(500, 3000, 100, true, true) == 500);
+    static_assert(Rules::PushRange(850, 3000, 100, true, true) == 800);
+    static_assert(Rules::StopAfterBlockedPiece(true, true, true));
+    static_assert(!Rules::StopAfterBlockedPiece(false, true, true));
+    static_assert(!Rules::StopAfterBlockedPiece(true, false, true));
+    static_assert(!Rules::StopAfterBlockedPiece(true, true, false));
+    std::puts("Combat: range, health, skill, readiness and blocked ramp checks passed.");
+
 }

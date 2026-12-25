@@ -18,6 +18,22 @@ struct FCoreChapterOneBotDecisions
         return Distance + (Height > 150.0f ? (Height - 150.0f) * 1.5f : 0.0f);
     }
 
+    static constexpr bool StopAfterBlockedPiece(bool bEnabled, bool bClimbing, bool bRamp)
+    {
+        return bEnabled && bClimbing && bRamp;
+    }
+
+    static constexpr float PushRange(float Preferred, float Skill, float HealthAndShield, bool bCloseWeapon, bool bReady)
+    {
+        // Keep the normal range for wounded bots. Never move a short-range weapon's sweet spot further away.
+        if (!bCloseWeapon || !bReady || HealthAndShield < 75.0f || Skill < 2000.0f || Preferred <= 800.0f)
+        {
+            return Preferred;
+        }
+        const float Closer = Preferred * (Skill >= 2600.0f ? 0.8f : 0.9f);
+        return Closer < 800.0f ? 800.0f : Closer;
+    }
+
     static constexpr float StormDelay(float StuckSeconds, int32_t Attempts, float SpareTime)
     {
         // Three movement checks and one failed escape distinguish a real delay from a short stop.

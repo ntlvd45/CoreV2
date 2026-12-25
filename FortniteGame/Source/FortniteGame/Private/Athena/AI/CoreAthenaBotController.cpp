@@ -6816,7 +6816,19 @@ bool FCoreAthenaBotController::RangeAttack(float Now)
     // (CoreV2 #972). With no gun out yet, Core's 25 m.
     const FCoreAthenaBotWeapon* const Equipped = !bPickaxeEquipped && EquippedIndex >= 0 && EquippedIndex < WeaponList.Num() ? &WeaponList[EquippedIndex] : nullptr;
     const bool bOutOfReach = bArmed && Equipped && Dist2D(Location, TargetLocation) > Equipped->MaxAttackRange;
-    const float IdealAttackRange = Equipped ? (bTargeting ? Equipped->TargetingIdealAttackRange : Equipped->IdealAttackRange) : 2500.0f;
+    float IdealAttackRange = Equipped ? (bTargeting ? Equipped->TargetingIdealAttackRange : Equipped->IdealAttackRange) : 2500.0f;
+    if (Manager->UseChapterOneDecisions() && Equipped && Distance <= IdealAttackRange && !bHeadingForSafeZone
+        && bHasVisualLineOfSightOnTarget && !Target->bIsDBNO && FMath::Abs(TargetLocation.Z - Location.Z) <= 250.0f)
+    {
+        const bool bCloseWeapon = Equipped->Type == ECoreAthenaBotWeaponType::Shotgun || Equipped->Type == ECoreAthenaBotWeaponType::SMG;
+        const bool bReady = Equipped->LoadedAmmo > 0 && ReloadUntil <= 0.0f && Now - LastHurtTime >= 2.0f;
+        const float PushRange = FCoreChapterOneBotDecisions::PushRange(IdealAttackRange, AIBotSkills.SkillLevel,
+            Pawn->GetHealth() + Pawn->GetShield(), bCloseWeapon, bReady);
+        if (Distance > PushRange && IsOkToReachLocation(TargetLocation, Now))
+        {
+            IdealAttackRange = PushRange;
+        }
+    }
     // Core's: at an enemy up on a build a bot with a short-ranged gun walked in until it stood under them, where the build
     // hides them. It stays about as far off as they are high, within the gun's reach (bOutOfReach), and backs off to there
     // when it is closer.
@@ -11498,6 +11510,12 @@ bool FCoreAthenaBotController::StartBuildingQueue(float Now, const FVector& Towa
         {
             Clear.Add(Descriptor);
         }
+        else if (FCoreChapterOneBotDecisions::StopAfterBlockedPiece(Manager->UseChapterOneDecisions(), bClimb,
+            Descriptor.BuildingType == ECoreOrientedConstructionBuildingType::RampForward))
+        {
+            // Higher pieces depend on the missing ramp. Keep the usable lower section.
+            break;
+        }
     }
     if (Clear.Num() == 0)
     {
@@ -11602,8 +11620,10 @@ bool FCoreAthenaBotController::TickBuildingQueue(float Now)
         {
             UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: %s leaves out a %s of %s (its place isn't clear or it can't pay)"), *BotName, PieceName(Descriptor.BuildingType), BuildQueue.Reason);
         }
-        // A bridge with a hole in it leads nowhere.
-        if (Descriptor.BuildingType == ECoreOrientedConstructionBuildingType::Floor && Descriptor.Location[0] > 0)
+        // The layout can change between planning and placing a bridge or a ramp.
+        if ((Descriptor.BuildingType == ECoreOrientedConstructionBuildingType::Floor && Descriptor.Location[0] > 0)
+            || FCoreChapterOneBotDecisions::StopAfterBlockedPiece(Manager->UseChapterOneDecisions(), BuildQueue.bClimb,
+                Descriptor.BuildingType == ECoreOrientedConstructionBuildingType::RampForward))
         {
             ClearBuildingQueue();
             return true;
