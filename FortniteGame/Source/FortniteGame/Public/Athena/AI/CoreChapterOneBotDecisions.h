@@ -240,6 +240,12 @@ struct FCoreChapterOneBotDecisions
             && FarRise - 2.0f * NearRise <= StepHeight && 2.0f * NearRise - FarRise <= StepHeight;
     }
 
+    static constexpr bool NearSupport(float X, float Y, float Z)
+    {
+        // The hit can be at the opposite corner of a 512 cm floor tile.
+        return Z >= -80.0f && Z <= 200.0f && X * X + Y * Y <= 740.0f * 740.0f;
+    }
+
     static constexpr float HarvestGoal(float Skill)
     {
         // Enough for 8 to 16 pieces. Extra resources can still come from floor loot or eliminations.

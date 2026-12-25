@@ -1247,6 +1247,7 @@ private:
     int32_t EvasiveJumps = 0;
     // Harvesting: the building being hit, and the materials carried (wood, stone, metal).
     TWeakObjectPtr<ABuildingSMActor> HarvestTarget;
+    TWeakObjectPtr<ABuildingSMActor> CheckedHarvestSupport;
     // The building the bot's last harvest swing damaged: a player's first hit makes its weak spot show.
     TWeakObjectPtr<ABuildingSMActor> WeakSpotBuilding;
     float HarvestTargetTime = 0.0f;

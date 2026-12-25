@@ -275,6 +275,11 @@ int main()
     static_assert(!Rules::StairRise(90, 180, 45));
     static_assert(!Rules::StairRise(12, 80, 45));
     static_assert(!Rules::StairRise(-40, -85, 45));
+    static_assert(Rules::NearSupport(512, 512, 100));
+    static_assert(Rules::NearSupport(-512, -512, -20));
+    static_assert(!Rules::NearSupport(800, 0, 0));
+    static_assert(!Rules::NearSupport(0, 0, 384));
+    static_assert(!Rules::NearSupport(0, 0, -384));
     static_assert(Rules::HarvestGoal(0) == 80);
     static_assert(Rules::HarvestGoal(1500) == 120);
     static_assert(Rules::HarvestGoal(3500) == 160);

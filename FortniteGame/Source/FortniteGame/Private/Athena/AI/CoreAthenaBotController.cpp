@@ -11197,6 +11197,7 @@ void FCoreAthenaBotController::StopHarvesting()
         POITravelStartTime += FMath::Clamp(LastTickTime - HarvestTargetTime, 0.0f, 20.0f);
     }
     HarvestTarget = nullptr;
+    CheckedHarvestSupport = nullptr;
     bHarvestToUnstick = false;
     if (bPickaxeEquipped && HasUsableWeapon())
     {
@@ -12902,6 +12903,52 @@ static float HarvestDistanceFactor(const int32_t (&Materials)[3], int32_t Kind)
     return Kind == Lacked ? 1.0f : Kind == 0 ? 2.0f : 1.3f;
 }
 
+#if WITH_SERVER_CODE
+// A chest can be lost when its floor breaks. Prefer the actual building attachment
+// and use the registered container positions on maps that don't expose the link.
+static bool SupportsUnopenedLoot(AFortPlayerPawnAthena* Pawn, ABuildingSMActor* Building, const FVector& Point,
+    const TArray<FCoreAthenaBotContainer>& Containers)
+{
+    const auto Unopened = [Pawn](ABuildingContainer* Container)
+    {
+        return Container && !Container->IsPendingKill() && !Container->bDestroyed
+            && !Container->IsAlreadySearched(reinterpret_cast<AFortPawn*>(Pawn));
+    };
+    for (ABuildingActor* Attached : Building->GetAttachedBuildingActors())
+    {
+        if (Attached && Unopened(Cast<ABuildingContainer>(reinterpret_cast<UObject*>(Attached))))
+        {
+            return true;
+        }
+    }
+    for (const FCoreAthenaBotContainer& Entry : Containers)
+    {
+        const FVector Delta = Entry.Location - Point;
+        if (!FCoreChapterOneBotDecisions::NearSupport(Delta.X, Delta.Y, Delta.Z))
+        {
+            continue;
+        }
+        ABuildingContainer* Container = Entry.Container.Get();
+        if (!Unopened(Container))
+        {
+            continue;
+        }
+        // Trace from the container, ignoring its own mesh. A nearby tree or wall
+        // is still fair game unless it is the piece directly under the container.
+        const FVector At = LocationOf(Container);
+        FVector Hit;
+        UObject* Actor = nullptr;
+        UObject* Component = nullptr;
+        if (UKismetSystemLibrary::LineTraceSingle(reinterpret_cast<UObject*>(Container), At + FVector(0.0f, 0.0f, 40.0f),
+            At - FVector(0.0f, 0.0f, 200.0f), 0, false, true, Hit, Actor, Component) && Actor == reinterpret_cast<UObject*>(Building))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+#endif
+
 bool FCoreAthenaBotController::Harvest(float Now)
 {
 #if WITH_SERVER_CODE
@@ -12988,6 +13035,18 @@ bool FCoreAthenaBotController::Harvest(float Now)
         }
         HarvestTarget = Target;
         HarvestTargetTime = Now;
+    }
+    // Check once per target, including emergency floor and ceiling breaks. Leave
+    // it eligible after the chest is searched instead of blacklisting it for the match.
+    if (bChapterOne && CheckedHarvestSupport.Get() != Target)
+    {
+        if (SupportsUnopenedLoot(Pawn, Target, HarvestPoint, Manager->GetContainers()))
+        {
+            StopHarvesting();
+            NextContainerSearch = 0.0f;
+            return false;
+        }
+        CheckedHarvestSupport = Target;
     }
     if (Now - HarvestTargetTime > (bHarvestToUnstick ? 30.0f : 20.0f))
     {
