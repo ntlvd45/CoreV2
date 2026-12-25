@@ -7760,6 +7760,16 @@ bool FCoreAthenaBotController::IsTargetBoxedIn(const FVector& TargetLocation) co
     return Building && Building->bPlayerPlaced && !Building->bDestroyed && (Hit - To).Size() < 600.0f;
 }
 
+#if WITH_SERVER_CODE
+// Check the actual item position every frame of the hold, including the frame that grants it.
+// A ray to a point raised above the loot could end on our side of a thin floor.
+static bool HasLootAccess(bool bChapterOne, AFortPlayerPawnAthena* Pawn, const FVector& Location, const FVector& Item, const void* Target)
+{
+    return !bChapterOne || (!FCoreChapterOneBotDecisions::NeedsFloorChange(true, Item.Z - Location.Z)
+        && HasClearShot(Pawn, Location, Item, Target));
+}
+#endif
+
 bool FCoreAthenaBotController::GoForObjectivePickup(float Now)
 {
 #if WITH_SERVER_CODE
@@ -7814,7 +7824,8 @@ bool FCoreAthenaBotController::GoForObjectivePickup(float Now)
         ObjectiveClosestTime = Now;
         UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: %s goes for %s %.0f m away"), *BotName, *NameOf(reinterpret_cast<const UObject*>(Target->PrimaryPickupItemEntry.ItemDefinition)), Best / 100.0f);
     }
-    if (Distance < 200.0f && FMath::Abs(PickupLocation.Z - Location.Z) < 250.0f)
+    if (Distance < 200.0f && FMath::Abs(PickupLocation.Z - Location.Z) < 250.0f
+        && HasLootAccess(Manager->UseChapterOneDecisions(), Pawn, Location, PickupLocation, Target))
     {
         TakePickup(Target);
         ObjectiveTarget = nullptr;
@@ -7832,7 +7843,7 @@ bool FCoreAthenaBotController::GoForObjectivePickup(float Now)
         ObjectiveTarget = nullptr;
         return false;
     }
-    MoveTowards(PickupLocation, Now, 50.0f);
+    MoveTowards(PickupLocation, Now, 50.0f, Manager->UseChapterOneDecisions());
     return true;
 #else
     return false;
@@ -7947,7 +7958,10 @@ bool FCoreAthenaBotController::Loot(float Now, float MaxDistance)
         NextLootSearch = 0.0f;
         return false;
     }
-    if (Dist2D(PickupLocation, Location) < 200.0f && FMath::Abs(PickupLocation.Z - Location.Z) < 250.0f)
+    const float DistanceToLoot = Dist2D(PickupLocation, Location);
+    const bool bChapterOne = Manager->UseChapterOneDecisions();
+    if (DistanceToLoot < 200.0f && FMath::Abs(PickupLocation.Z - Location.Z) < 250.0f
+        && HasLootAccess(bChapterOne, Pawn, Location, PickupLocation, Target))
     {
         // BT_Phoebe_Loot's "Loot Interaction" (FortAthenaBTTask_Interact; 21.40 ExecuteTask 0x15366a1b0 starts the
         // interaction for the context info's duration, focused on the pickup): the bot stops at the pickup and holds the
@@ -7972,13 +7986,17 @@ bool FCoreAthenaBotController::Loot(float Now, float MaxDistance)
         NextLootSearch = 0.0f;
         return true;
     }
+    if (bChapterOne)
+    {
+        LootInteractionTarget = nullptr;
+    }
     // Right above or below it (another floor, a roof): out of reach for a bot without a path. With a navmesh the path
     // takes it up the stairs, so it is given a few seconds first (CoreV2 #252: ammo on an upper floor was given up as
     // the bot walked under it).
-    if (Dist2D(PickupLocation, Location) < 120.0f && (!Manager->HasNavigation() || Now - LootTargetTime > 8.0f))
+    if (DistanceToLoot < (bChapterOne ? 200.0f : 120.0f) && (!Manager->HasNavigation() || Now - LootTargetTime > 8.0f))
     {
         // On the roof (or floor) over it: the bot breaks through to it (CoreV2 #275).
-        if (BreakDownFromRoof(Now, PickupLocation))
+        if (!bChapterOne && BreakDownFromRoof(Now, PickupLocation))
         {
             LootTargetTime = Now;
             return true;
@@ -10277,7 +10295,10 @@ bool FCoreAthenaBotController::SearchContainer(float Now, float MaxDistance)
         return false;
     }
     const FVector ContainerLocation = LocationOf(Target);
-    if (Dist2D(ContainerLocation, Location) < 190.0f && FMath::Abs(ContainerLocation.Z - Location.Z) < 250.0f)
+    const bool bChapterOne = Manager->UseChapterOneDecisions();
+    const float DistanceToContainer = Dist2D(ContainerLocation, Location);
+    if (DistanceToContainer < 190.0f && FMath::Abs(ContainerLocation.Z - Location.Z) < 250.0f
+        && HasLootAccess(bChapterOne, Pawn, Location, ContainerLocation, Target))
     {
         // A player holds the interact for the search's time, the container's GetSearchTime (its SearchSpeed row). 1.5 s
         // where the build has no SearchSpeed or the row isn't found (Core's 🟡, kept so a bot never searches at once).
@@ -10317,11 +10338,11 @@ bool FCoreAthenaBotController::SearchContainer(float Now, float MaxDistance)
     }
     SearchUntil = 0.0f;
     // Give containers the same chance to use the stairs as floor pickups.
-    if (Dist2D(ContainerLocation, Location) < 120.0f
-        && !FCoreChapterOneBotDecisions::TryFloorPath(Manager->UseChapterOneDecisions(), Manager->HasNavigation(), Now - ContainerTargetTime))
+    if (DistanceToContainer < (bChapterOne ? 190.0f : 120.0f)
+        && !FCoreChapterOneBotDecisions::TryFloorPath(bChapterOne, Manager->HasNavigation(), Now - ContainerTargetTime))
     {
         // On the roof (or floor) over it: the bot breaks through to it (CoreV2 #275).
-        if (BreakDownFromRoof(Now, ContainerLocation))
+        if (!bChapterOne && BreakDownFromRoof(Now, ContainerLocation))
         {
             ContainerTargetTime = Now;
             return true;
@@ -10683,8 +10704,14 @@ bool FCoreAthenaBotController::SearchSupplyDrop(float Now)
         return false;
     }
     const FVector DropLocation = LocationOf(Target);
-    if (Dist2D(DropLocation, Location) > 220.0f || FMath::Abs(DropLocation.Z - Location.Z) > 300.0f)
+    const bool bChapterOne = Manager->UseChapterOneDecisions();
+    if (Dist2D(DropLocation, Location) > 220.0f || FMath::Abs(DropLocation.Z - Location.Z) > 300.0f
+        || !HasLootAccess(bChapterOne, Pawn, Location, DropLocation, Target))
     {
+        if (bChapterOne)
+        {
+            LastSupplyDropInteractionTime = Now - 1.0f;
+        }
         // Not reached in 60 s (on a roof, across water): given up.
         if (Now - SupplyDropTargetTime > 60.0f)
         {
@@ -10692,7 +10719,7 @@ bool FCoreAthenaBotController::SearchSupplyDrop(float Now)
             SupplyDropTarget = nullptr;
             return false;
         }
-        MoveTowards(DropLocation, Now, 150.0f);
+        MoveTowards(DropLocation, Now, 150.0f, bChapterOne);
         return true;
     }
     // Held as a player holds it; one broken off starts again.
