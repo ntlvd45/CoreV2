@@ -7516,7 +7516,7 @@ bool FCoreAthenaBotController::Loot(float Now, float MaxDistance)
         NextLootSearch = 0.0f;
         return false;
     }
-    MoveTowards(PickupLocation, Now, 50.0f);
+    MoveTowards(PickupLocation, Now, 50.0f, Manager->UseChapterOneDecisions());
     return true;
 #else
     return false;
@@ -8588,7 +8588,7 @@ bool FCoreAthenaBotController::SelectNextPOI(float Now)
 #endif
 }
 
-void FCoreAthenaBotController::MoveTowards(const FVector& Destination, float Now, float AcceptanceRadius)
+void FCoreAthenaBotController::MoveTowards(const FVector& Destination, float Now, float AcceptanceRadius, bool bInteraction)
 {
 #if WITH_SERVER_CODE
     const FBotTimeScope Time(*Manager, false);
@@ -8601,7 +8601,15 @@ void FCoreAthenaBotController::MoveTowards(const FVector& Destination, float Now
         return;
     }
     const FVector Location = LocationOf(Pawn);
-    if (Dist2D(Location, Destination) <= AcceptanceRadius)
+    // A chest or downed teammate can be directly overhead. Let the navmesh route via
+    // stairs instead of continuously stopping the path at the foot of the building.
+    const bool bChangingFloor = FCoreChapterOneBotDecisions::NeedsFloorChange(bInteraction, Destination.Z - Location.Z);
+    if (bPathFollowing && FCoreChapterOneBotDecisions::NeedsFloorChange(bInteraction, Destination.Z - PathGoal.Z))
+    {
+        // A new interaction at the same XY can be on a different floor from the old goal.
+        StopMoving();
+    }
+    if (!bChangingFloor && Dist2D(Location, Destination) <= AcceptanceRadius)
     {
         StopMoving();
         return;
@@ -8610,7 +8618,7 @@ void FCoreAthenaBotController::MoveTowards(const FVector& Destination, float Now
     // target left their sight, and looked as if they walked); running only while firing.
     SetMovementStyle(!bFiring, Now);
     FVector SteerGoal = Destination;
-    if (FollowPath(Destination, Now, AcceptanceRadius, SteerGoal))
+    if (FollowPath(Destination, Now, AcceptanceRadius, SteerGoal, bChangingFloor))
     {
         bHasMoveGoal = true;
         MoveGoal = Destination;
@@ -8677,7 +8685,8 @@ void FCoreAthenaBotController::MoveTowards(const FVector& Destination, float Now
         }
         return;
     }
-    if (!bHasMoveGoal || Dist2D(MoveGoal, Destination) > 150.0f)
+    if (!bHasMoveGoal || Dist2D(MoveGoal, Destination) > 150.0f
+        || FCoreChapterOneBotDecisions::NeedsFloorChange(bInteraction, Destination.Z - MoveGoal.Z))
     {
         MoveGoal = Destination;
         bHasMoveGoal = true;
@@ -8710,7 +8719,7 @@ void FCoreAthenaBotController::StopMoving()
     }
 }
 
-bool FCoreAthenaBotController::FollowPath(const FVector& Destination, float Now, float AcceptanceRadius, FVector& SteerGoal)
+bool FCoreAthenaBotController::FollowPath(const FVector& Destination, float Now, float AcceptanceRadius, FVector& SteerGoal, bool bChangingFloor)
 {
 #if WITH_SERVER_CODE
     // 21.40's _Movement with a navmesh: AAIController::MoveToLocation with pathfinding (a partial path where the tiles
@@ -8759,7 +8768,7 @@ bool FCoreAthenaBotController::FollowPath(const FVector& Destination, float Now,
         else
         {
             bPathFollowing = false;
-            if (!bOnLeg && Dist2D(Location, Destination) <= AcceptanceRadius + LastStepDistance)
+            if (!bChangingFloor && !bOnLeg && Dist2D(Location, Destination) <= AcceptanceRadius + LastStepDistance)
             {
                 // The path ends at the goal's point on the navmesh, a step from the goal itself (an item by a wall, a
                 // chest's front): the last step is straight in.
@@ -8784,7 +8793,7 @@ bool FCoreAthenaBotController::FollowPath(const FVector& Destination, float Now,
     {
         return bPathFollowing;
     }
-    return RequestPath(Destination, Now, AcceptanceRadius, SteerGoal);
+    return RequestPath(Destination, Now, AcceptanceRadius, SteerGoal, bChangingFloor);
 #else
     return false;
 #endif
@@ -8951,7 +8960,7 @@ EPathFollowingRequestResult::Type FBotNavFilter::MoveToLocation(AAIController* A
 }
 #endif
 
-bool FCoreAthenaBotController::RequestPath(const FVector& Destination, float Now, float AcceptanceRadius, FVector& SteerGoal)
+bool FCoreAthenaBotController::RequestPath(const FVector& Destination, float Now, float AcceptanceRadius, FVector& SteerGoal, bool bChangingFloor)
 {
 #if WITH_SERVER_CODE
     AAIController* AIController = Controller.Get();
@@ -9016,6 +9025,13 @@ bool FCoreAthenaBotController::RequestPath(const FVector& Destination, float Now
                 break;
             }
         }
+    }
+    else if (bChangingFloor)
+    {
+        // Stay within half a building level of the requested floor. The normal 15 m
+        // vertical fallback can project directly back to the bot under the ceiling.
+        bHasTarget = UAthenaNavSystem::ProjectPointToNavigation(World, Destination, Target, FVector(150.0f, 150.0f, 180.0f))
+            || UAthenaNavSystem::ProjectPointToNavigation(World, Destination, Target, FVector(350.0f, 350.0f, 180.0f));
     }
     else
     {
@@ -9824,7 +9840,9 @@ bool FCoreAthenaBotController::SearchContainer(float Now, float MaxDistance)
         return true;
     }
     SearchUntil = 0.0f;
-    if (Dist2D(ContainerLocation, Location) < 120.0f)
+    // Give containers the same chance to use the stairs as floor pickups.
+    if (Dist2D(ContainerLocation, Location) < 120.0f
+        && !FCoreChapterOneBotDecisions::TryFloorPath(Manager->UseChapterOneDecisions(), Manager->HasNavigation(), Now - ContainerTargetTime))
     {
         // On the roof (or floor) over it: the bot breaks through to it (CoreV2 #275).
         if (BreakDownFromRoof(Now, ContainerLocation))
@@ -9837,7 +9855,7 @@ bool FCoreAthenaBotController::SearchContainer(float Now, float MaxDistance)
         NextContainerSearch = 0.0f;
         return false;
     }
-    MoveTowards(ContainerLocation, Now, 100.0f);
+    MoveTowards(ContainerLocation, Now, 100.0f, Manager->UseChapterOneDecisions());
     return true;
 #else
     return false;
@@ -12901,7 +12919,9 @@ bool FCoreAthenaBotController::ReviveTeammate(float Now)
         const float BleedPerSecond = FMath::Max(GetDBNOValues().BleedDamage, 0.01f) / GetDBNOValues().BleedTick;
         const auto DistanceTo = [&](AFortPlayerPawnAthena* Downed)
         {
-            if (!Downed || !Downed->bIsDBNO || InStorm(Downed))
+            if (!Downed || !Downed->bIsDBNO || InStorm(Downed)
+                || (Manager->UseChapterOneDecisions() && Now < RetryReviveAt && BlockedRevivePawn.Get() == Downed
+                    && FCoreChapterOneBotDecisions::NeedsFloorChange(true, LocationOf(Downed).Z - Location.Z)))
             {
                 return 1e9f;
             }
@@ -12957,9 +12977,22 @@ bool FCoreAthenaBotController::ReviveTeammate(float Now)
         ReviveDoneAt = 0.0f;
         if (Manager->UseChapterOneDecisions() && !InStorm(Pawn) && !InStorm(Downed))
         {
-            ReviveApproach.Observe(Now, FCoreChapterOneReviveApproach::Cost(Dist2D(DownedLocation, Location), DownedLocation.Z - Location.Z));
+            const float Horizontal = Dist2D(DownedLocation, Location);
+            const float Height = DownedLocation.Z - Location.Z;
+            ReviveApproach.Observe(Now, FCoreChapterOneReviveApproach::Cost(Horizontal, Height));
+            if (FCoreChapterOneBotDecisions::StalledBelowAlly(Horizontal, Height, Now - ReviveApproach.LastProgress))
+            {
+                // Relinquish this approach only. A different helper may have access from above.
+                BlockedRevivePawn = Downed;
+                RetryReviveAt = Now + 6.0f;
+                ReviveTarget = nullptr;
+                RevivePlayer = nullptr;
+                ReviveApproach = {};
+                StopMoving();
+                return false;
+            }
         }
-        MoveTowards(DownedLocation, Now, 120.0f);
+        MoveTowards(DownedLocation, Now, 120.0f, Manager->UseChapterOneDecisions());
         return true;
     }
     ReviveApproach = {};

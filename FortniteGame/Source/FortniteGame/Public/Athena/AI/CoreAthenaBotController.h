@@ -801,7 +801,7 @@ private:
     static bool EstimateIfSafeToReachLocationBatch(const SafeLocationCheckInputData& Data, const FVector& Destination);
     // 21.40's _Movement (TryToUnstuck) and a wander inside the safe zone.
     void Wander(float Now);
-    void MoveTowards(const FVector& Destination, float Now, float AcceptanceRadius = 100.0f);
+    void MoveTowards(const FVector& Destination, float Now, float AcceptanceRadius = 100.0f, bool bInteraction = false);
     void StopMoving();
     void TryToUnstuck(float Now);
     // 21.40's: whether nothing keeps the bot from being teleported out of where it is stuck.
@@ -812,8 +812,8 @@ private:
     // 21.40's _Movement: a path on the invoker navmesh (AAIController::MoveToLocation with pathfinding), a far goal a leg
     // on the navmesh at a time, the next leg asked for before the last one ends. False when the bot steers instead, and
     // SteerGoal is where it steers to (the goal, or its nearest navmesh point when it is just off the navmesh).
-    bool FollowPath(const FVector& Destination, float Now, float AcceptanceRadius, FVector& SteerGoal);
-    bool RequestPath(const FVector& Destination, float Now, float AcceptanceRadius, FVector& SteerGoal);
+    bool FollowPath(const FVector& Destination, float Now, float AcceptanceRadius, FVector& SteerGoal, bool bChangingFloor);
+    bool RequestPath(const FVector& Destination, float Now, float AcceptanceRadius, FVector& SteerGoal, bool bChangingFloor);
     // The last resort, without a path: straight at the goal, around what blocks the way (traces ahead at knee and head
     // height across the capsule's width: jump a low obstacle, turn to the side that opens up from a wall).
     void SteerAroundObstacles(FVector& Direction, float Now);
@@ -1289,6 +1289,8 @@ private:
     TWeakObjectPtr<AFortPlayerPawnAthena> RevivePlayer;
     float ReviveDoneAt = 0.0f;
     FCoreChapterOneReviveApproach ReviveApproach;
+    TWeakObjectPtr<AFortPlayerPawnAthena> BlockedRevivePawn;
+    float RetryReviveAt = 0.0f;
     // The downed pawn whose "being revived" state the bot's revive started (BeginReviveInteraction).
     TWeakObjectPtr<AFortPlayerPawnAthena> ReviveInteractionPawn;
     // The bot's pawn shows the revive's interaction animation (AFortPlayerPawn::StartItemInteractionAbility), which

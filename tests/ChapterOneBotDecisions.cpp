@@ -73,6 +73,19 @@ static void TestSquadLoot()
 
 int main()
 {
+    static_assert(!Rules::NeedsFloorChange(false, 768));
+    static_assert(!Rules::NeedsFloorChange(true, 200));
+    static_assert(Rules::NeedsFloorChange(true, 384));
+    static_assert(Rules::NeedsFloorChange(true, -384));
+    static_assert(Rules::TryFloorPath(true, true, 8));
+    static_assert(!Rules::TryFloorPath(true, true, 8.1f));
+    static_assert(!Rules::TryFloorPath(true, false, 1));
+    static_assert(!Rules::TryFloorPath(false, true, 1));
+    static_assert(Rules::StalledBelowAlly(0, 384, 8));
+    static_assert(!Rules::StalledBelowAlly(0, 190, 9));
+    static_assert(!Rules::StalledBelowAlly(250, -384, 9));
+    static_assert(!Rules::StalledBelowAlly(0, 384, 7));
+    std::puts("Navigation: overlapping floors, route grace and blocked revive handoff passed.");
     TestSquadLoot();
     TestLanding();
     static_assert(!Rules::Enabled(0, true, false, false));

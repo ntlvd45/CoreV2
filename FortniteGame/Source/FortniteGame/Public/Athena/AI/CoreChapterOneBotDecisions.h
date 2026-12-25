@@ -11,6 +11,22 @@ struct FCoreChapterOneBotDecisions
         return Changelist >= 3700114 && Changelist <= 9380822 && bBattleRoyale && !bCreative && !bClassic;
     }
 
+    static constexpr bool NeedsFloorChange(bool bInteraction, float Height)
+    {
+        // Match the revive reach. Using only horizontal distance stops the path under the target.
+        return bInteraction && (Height > 200.0f || Height < -200.0f);
+    }
+
+    static constexpr bool TryFloorPath(bool bEnabled, bool bNavigation, float Age)
+    {
+        return bEnabled && bNavigation && Age >= 0.0f && Age <= 8.0f;
+    }
+
+    static constexpr bool StalledBelowAlly(float Horizontal, float Height, float NoProgress)
+    {
+        return Horizontal <= 180.0f && NeedsFloorChange(true, Height) && NoProgress >= 8.0f;
+    }
+
     static constexpr float LootCost(float Distance, float HeightDelta)
     {
         // Allow steps and the height of the pawn. Changing floors usually means a detour.
