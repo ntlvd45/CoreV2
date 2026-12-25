@@ -901,7 +901,7 @@ private:
     bool IsReviveThreat(float Now) const;
     // 21.40's UFortAthenaAIBotEvaluator_Heal: out of combat, a bandage, medkit, shield potion or Chug Jug the bot
     // carries, held for the item's use time. True while the bot is using one.
-    bool Heal(float Now);
+    bool Heal(float Now, bool bQuickCover = false);
     void CancelHeal();
     // In the storm with too little health left for the way out of it: OutDamagePerSecond is what the storm takes meanwhile.
     bool NeedsHealInStorm(float Now, float& OutDamagePerSecond) const;

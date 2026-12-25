@@ -4614,6 +4614,8 @@ void FCoreAthenaBotController::UpdateCurrentTarget(float Now)
     // (CoreV2 #373: bots let enemy bots be and walked over to revive in front of them).
     bool bTeammateDown = false;
     bool bRescueNearby = false;
+    // A crawling opponent can't shoot. Keep the sight checks for teammates who can interrupt the heal.
+    const bool bTreatingSelf = HealingItem && !bWarmup && Manager->UseChapterOneDecisions();
     TArray<FCoreAthenaBotController*> SquadBots;
     TArray<AFortPlayerPawnAthena*> SquadPlayers;
     if (Manager->GetTeamSize() > 1 && State != ECoreAthenaBotState::Warmup)
@@ -4686,7 +4688,7 @@ void FCoreAthenaBotController::UpdateCurrentTarget(float Now)
         // stays its target unless another is much closer (it turned from one to the other and back).
         const bool bDowned = Other->bIsDBNO;
         // Leave the limited line-of-sight checks for enemies who can stop a nearby rescue.
-        if (bRescueNearby && bDowned)
+        if ((bRescueNearby || bTreatingSelf) && bDowned)
         {
             continue;
         }
@@ -4815,7 +4817,7 @@ void FCoreAthenaBotController::UpdateCurrentTarget(float Now)
     }
 
     // Damage, memory and sound can still nominate a fallen enemy outside the sight shortlist.
-    if (bRescueNearby && NewTarget && NewTarget->bIsDBNO)
+    if ((bRescueNearby || bTreatingSelf) && NewTarget && NewTarget->bIsDBNO)
     {
         NewTarget = nullptr;
         bInSight = false;
@@ -5527,7 +5529,7 @@ bool FCoreAthenaBotController::ShouldBreakOffHeal()
         return true;
     }
     AFortPawn* Target = CurrentTarget.Get();
-    if (!Target || !bHasVisualLineOfSightOnTarget)
+    if (!Target || !bHasVisualLineOfSightOnTarget || (Manager->UseChapterOneDecisions() && (Target->bIsDBNO || Target->bIsDying)))
     {
         HealThreatWeapon = nullptr;
         return false;
@@ -11547,6 +11549,17 @@ bool FCoreAthenaBotController::HoldCover(float Now)
     {
         return false;
     }
+    // A short recovery can fit behind the wall before the usual four seconds out of combat.
+    // Leave the normal cover, reload and climbing decisions alone if nothing fits.
+    if (Manager->UseChapterOneDecisions() && State == ECoreAthenaBotState::Landed && Now < CoverEndTime
+        && !bHasVisualLineOfSightOnTarget && Now >= NextHealCheck && Consumables.Num() > 0 && !IsReviving()
+        && LastSeenTarget.Get() && LastSeenTarget.Get() == CurrentTarget.Get()
+        && FCoreChapterOneHealing::CanRecover(AIBotSkills.SkillLevel, Pawn->GetHealth() + Pawn->GetShield(),
+            Now - LastHurtTime, Now - LastTargetSensedTime, Dist2D(LastKnownPosition, LastSeenTargetLocation))
+        && Heal(Now, true))
+    {
+        return true;
+    }
     // Low with something to heal with: a few seconds after the last hit RangeAttack lets go, so Heal takes over behind the
     // cover (and boxes the bot in, Bunker).
     if (Pawn->GetHealth() + Pawn->GetShield() < 75.0f && Consumables.Num() > 0)
@@ -14461,7 +14474,7 @@ bool FCoreAthenaBotController::NeedsHealInStorm(float Now, float& OutDamagePerSe
     return Pawn->GetHealth() <= OutDamagePerSecond * (Outside / RunSpeed + Delay);
 }
 
-bool FCoreAthenaBotController::Heal(float Now)
+bool FCoreAthenaBotController::Heal(float Now, bool bQuickCover)
 {
 #if WITH_SERVER_CODE
     // 21.40's UFortAthenaAIBotEvaluator_Heal. A player holds the item for its use time (the ability's TriggerDuration),
@@ -14508,17 +14521,17 @@ bool FCoreAthenaBotController::Heal(float Now)
         NextHealCheck = Now + 0.5f;
         return true;
     }
-    if (Now < NextHealCheck || Consumables.Num() == 0 || IsInCombat(Now))
+    if (Now < NextHealCheck || Consumables.Num() == 0 || (!bQuickCover && IsInCombat(Now)))
     {
         return false;
     }
-    NextHealCheck = Now + 1.0f;
+    NextHealCheck = bQuickCover ? FMath::Min(Now + 1.0f, LastHurtTime + 4.0f) : Now + 1.0f;
     // Not in the storm (the bot runs out of it first), unless it wouldn't get out alive.
     FVector Center;
     float Radius = 0.0f;
     float StormDamage = 0.0f;
     const bool bInStorm = Manager->GetCurrentSafeZone(Center, Radius) && Dist2D(LastKnownPosition, Center) > Radius;
-    if (bInStorm && !NeedsHealInStorm(Now, StormDamage))
+    if (bInStorm && (bQuickCover || !NeedsHealInStorm(Now, StormDamage)))
     {
         return false;
     }
@@ -14535,11 +14548,16 @@ bool FCoreAthenaBotController::Heal(float Now)
     const float MaxShield = FMath::Max(Pawn->GetMaxShield(), 1.0f);
     UFortItemDefinition* Best = nullptr;
     float BestScore = 0.0f;
+    UFortItemDefinition* SmallShield = nullptr;
+    float SmallGain = 0.0f;
+    float SmallCap = 0.0f;
+    float FullShieldGain = 0.0f;
+    const bool bPlanShields = !bInStorm && Manager->UseChapterOneDecisions();
     for (const TPair<UFortItemDefinition*, int32_t>& Held : Consumables)
     {
         UFortItemDefinition* const Definition = Held.Key;
         const FCoreAthenaBotConsumable* Info = Held.Value > 0 ? GetConsumableInfo(Definition) : nullptr;
-        if (!Info)
+        if (!Info || (bQuickCover && !FCoreChapterOneHealing::FitsCover(Info->UseTime, CoverEndTime - Now)))
         {
             continue;
         }
@@ -14574,16 +14592,41 @@ bool FCoreAthenaBotController::Heal(float Now)
         {
             continue;
         }
+        const bool bShieldOnly = bPlanShields && Info->Health <= 0.0f && ShieldGain > 0.0f;
+        if (bShieldOnly && Info->ShieldCap < MaxShield && ShieldGain > SmallGain)
+        {
+            SmallShield = Definition;
+            SmallGain = ShieldGain;
+            SmallCap = Info->ShieldCap;
+        }
         const float Score = (HealthGain * 1.2f + ShieldGain) / Info->UseTime;
         if (Score > BestScore)
         {
             BestScore = Score;
             Best = Definition;
+            FullShieldGain = bShieldOnly && Info->ShieldCap >= MaxShield ? ShieldGain : 0.0f;
         }
+    }
+    // Both choices passed this build's thresholds, time checks and item caps. Never displace
+    // a winning health item or change the survival calculation in the storm.
+    if (SmallShield && Best && FCoreChapterOneHealing::SmallFirst(Shield, MaxShield, SmallCap, SmallGain, FullShieldGain)
+        && !ShouldHeadForSafeZone(Now + GetConsumableInfo(SmallShield)->UseTime + 0.5f + GetConsumableInfo(Best)->UseTime))
+    {
+        Best = SmallShield;
     }
     if (!Best)
     {
         return false;
+    }
+    if (bQuickCover)
+    {
+        // A queued wall may never have gone up. Check actual obstruction once per heal decision,
+        // toward the last observed position. A passing pawn doesn't count as cover.
+        const FVector Eye = LocationOf(Pawn) + FVector(0.0f, 0.0f, 60.0f);
+        if (!IsBlocked(Pawn, Eye, LastSeenTargetLocation + FVector(0.0f, 0.0f, 60.0f)))
+        {
+            return false;
+        }
     }
     StopFiring();
     StopMoving();
@@ -14622,7 +14665,7 @@ bool FCoreAthenaBotController::Heal(float Now)
     UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: %s starts using %s (%.0f health, %.0f shield, %.1f s%s)"), *BotName, *NameOf(Best), Health, Shield, HealUntil - Now,
         bInStorm ? *FString::Printf(L", in the storm, which takes %.1f a second", StormDamage) : L"");
     // Sometimes it boxes itself in to heal (21.40's UFortAthenaAIBotEvaluator_Bunker, its HealingStatusKey).
-    if (!bInStorm)
+    if (!bInStorm && !bQuickCover)
     {
         Bunker(Now, nullptr, false);
     }

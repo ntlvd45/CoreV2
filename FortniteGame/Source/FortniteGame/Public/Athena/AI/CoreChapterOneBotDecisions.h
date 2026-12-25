@@ -2,6 +2,34 @@
 
 #include <stdint.h>
 
+struct FCoreChapterOneHealing
+{
+    // Behind defensive cover only. A recent sighting is needed for the cover trace and a
+    // nearby opponent could round the wall before even a small shield finishes.
+    static constexpr bool CanRecover(float Skill, float HealthAndShield, float SinceHit, float SinceSight, float Distance)
+    {
+        return Skill >= 1000.0f && HealthAndShield < 100.0f && SinceHit >= 1.25f && SinceHit < 4.0f
+            && SinceSight >= 0.25f && SinceSight <= 4.0f && Distance >= 1200.0f;
+    }
+
+    static constexpr bool FitsCover(float UseTime, float TimeLeft)
+    {
+        return UseTime > 0.0f && UseTime <= 3.5f && UseTime + 0.15f <= TimeLeft;
+    }
+
+    // Use the smaller shield first only if both together give more in that order.
+    static constexpr bool SmallFirst(float Shield, float MaxShield, float SmallCap, float SmallGain, float LargeGain)
+    {
+        if (SmallGain <= 0.0f || LargeGain <= 0.0f || SmallCap >= MaxShield || Shield >= SmallCap)
+        {
+            return false;
+        }
+        const float RoomAfterLarge = SmallCap - Shield - LargeGain;
+        const float ExtraAfterLarge = RoomAfterLarge > 0.0f ? RoomAfterLarge : 0.0f;
+        return ExtraAfterLarge < SmallGain && Shield + LargeGain + ExtraAfterLarge < MaxShield;
+    }
+};
+
 struct FCoreChapterOneRifle
 {
     // At range, release the trigger between groups. This limits a long hold, never extends a short

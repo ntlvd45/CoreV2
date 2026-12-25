@@ -5,6 +5,46 @@
 
 using Rules = FCoreChapterOneBotDecisions;
 
+static void TestCoverHealing()
+{
+    using Healing = FCoreChapterOneHealing;
+    static_assert(Healing::CanRecover(1300, 60, 1.5f, 0.5f, 1800));
+    static_assert(!Healing::CanRecover(600, 60, 1.5f, 0.5f, 1800));
+    static_assert(!Healing::CanRecover(1300, 60, 1.2f, 0.5f, 1800));
+    static_assert(!Healing::CanRecover(1300, 60, 1.5f, 0.1f, 1800));
+    static_assert(!Healing::CanRecover(1300, 60, 1.5f, 5, 1800));
+    static_assert(!Healing::CanRecover(1300, 60, 1.5f, 0.5f, 750));
+    static_assert(!Healing::CanRecover(1300, 100, 1.5f, 0.5f, 1800));
+    static_assert(!Healing::CanRecover(1300, 60, 4, 0.5f, 1800));
+    static_assert(Healing::FitsCover(2, 2.5f));
+    static_assert(!Healing::FitsCover(2, 2));
+    static_assert(!Healing::FitsCover(10, 15));
+    static_assert(Healing::SmallFirst(0, 100, 50, 25, 50));
+    static_assert(Healing::SmallFirst(25, 100, 50, 25, 50));
+    static_assert(!Healing::SmallFirst(0, 100, 50, 25, 25));
+    static_assert(!Healing::SmallFirst(0, 50, 50, 25, 50));
+    static_assert(!Healing::SmallFirst(50, 100, 50, 0, 50));
+    static_assert(!Healing::SmallFirst(25, 100, 50, 25, 75));
+    // Compare the decision with applying both caps in either order, including partially wasted shields.
+    const auto Min = [](int A, int B) { return A < B ? A : B; };
+    for (int Shield = 0; Shield < 100; ++Shield)
+    {
+        for (int Cap = 10; Cap < 100; Cap += 10)
+        {
+            for (int Amount = 10; Amount <= 100; Amount += 10)
+            {
+                const int Small = Shield < Cap ? Min(Cap - Shield, 25) : 0;
+                const int Big = Min(100 - Shield, Amount);
+                const int FirstSmall = Min(100, Shield + Small + Amount);
+                const int FirstBig = Shield + Big < Cap ? Min(Cap, Shield + Big + 25) : Shield + Big;
+                assert(Healing::SmallFirst(static_cast<float>(Shield), 100, static_cast<float>(Cap),
+                    static_cast<float>(Small), static_cast<float>(Big)) == (FirstSmall > FirstBig));
+            }
+        }
+    }
+    std::puts("Healing: cover time, danger and 9000 shield orders passed.");
+}
+
 static void TestRifleBursts()
 {
     using Rifle = FCoreChapterOneRifle;
@@ -208,6 +248,7 @@ int main()
     }
     std::puts("Ramp turns: 80 bearings, skill, materials, health, height and landing bounds passed.");
     TestSquadLoot();
+    TestCoverHealing();
     TestRifleBursts();
     TestStrafing();
     TestSightLoss();
