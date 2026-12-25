@@ -2081,6 +2081,50 @@ static int32_t BulletsPerClip(AFortWeapon* Weapon)
     return Function && Params.Call(Weapon) ? Params.Take<int32_t>(L"ReturnValue") : 0;
 }
 
+// The generic set and Athena's set can both exist without containing the
+// same abilities. Prefer the actual BR class per ability, falling back only
+// for the missing one. Two surface handlers could apply the same damage twice.
+static void AddChapterOneReactions(TArray<UClass*>& Found, UFortAbilitySet* BattleRoyale, UFortAbilitySet* Generic)
+{
+    UClass* Dance = nullptr;
+    UClass* Surface = nullptr;
+    for (UFortAbilitySet* Set : { BattleRoyale, Generic })
+    {
+        if (!Set || (Dance && Surface))
+        {
+            continue;
+        }
+        const TArray<UClass*>& Abilities = Set->GameplayAbilities;
+        for (UClass* Ability : Abilities)
+        {
+            if (!Ability)
+            {
+                continue;
+            }
+            const FString Name = Ability->GetName();
+            if (!Dance && Name.Contains(L"DanceGrenade_Stun", ESearchCase::CaseSensitive))
+            {
+                Dance = Ability;
+            }
+            else if (!Surface && Name.Equals(L"GAB_SurfaceChange_C"))
+            {
+                Surface = Ability;
+            }
+        }
+        if (Set == Generic)
+        {
+            break;
+        }
+    }
+    for (UClass* Ability : { Dance, Surface })
+    {
+        if (Ability && !Found.Contains(Ability))
+        {
+            Found.Add(KeepLoaded(Ability));
+        }
+    }
+}
+
 // A player's abilities from the game data's GenericPlayerAbilitySet (GAS_DefaultPlayer), which their hero's abilities
 // bring (UFortGlobals::ApplyHeroEffectsAndAbilities), that a bot needs too:
 // - the boogie bomb's dance (GA_DanceGrenade_Stun): the grenade activates it by its tag
@@ -2099,10 +2143,12 @@ static int32_t BulletsPerClip(AFortWeapon* Weapon)
 //   BeginSkydiving 0x136F620), whose glider the game opens over the ground as it does after the bus. Without it the
 //   rift's event found no ability and the bot fell from the rift's height with no skydive and no glider (#446).
 // The others of the set (death, the other interactions) are Core's for a bot.
-static const TArray<UClass*>& PlayerAbilityClasses()
+static const TArray<UClass*>& PlayerAbilityClasses(bool bChapterOne)
 {
-    static TArray<UClass*> Found;
-    static bool bSearched = false;
+    static TArray<UClass*> Lists[2];
+    static bool Searched[2] = {};
+    TArray<UClass*>& Found = Lists[bChapterOne ? 1 : 0];
+    bool& bSearched = Searched[bChapterOne ? 1 : 0];
     if (bSearched)
     {
         return Found;
@@ -2119,7 +2165,7 @@ static const TArray<UClass*>& PlayerAbilityClasses()
         for (UClass* Ability : Abilities)
         {
             const FString Name = Ability ? Ability->GetName() : FString();
-            if (Name.Contains(L"DanceGrenade_Stun", ESearchCase::CaseSensitive) || Name.Equals(L"GAB_AthenaDBNO_C") || Name.Equals(L"GAB_AthenaDBNORevive_C")
+            if ((!bChapterOne && Name.Contains(L"DanceGrenade_Stun", ESearchCase::CaseSensitive)) || Name.Equals(L"GAB_AthenaDBNO_C") || Name.Equals(L"GAB_AthenaDBNORevive_C")
                 || Name.Equals(L"GA_DefaultPlayer_InteractSearch_C") || Name.Equals(L"GA_Rift_Athena_Skydive_C") || Name.Equals(L"GA_Rift_Athena_Skydive_NoSound_C"))
             {
                 Found.Add(KeepLoaded(Ability));
@@ -2134,7 +2180,11 @@ static const TArray<UClass*>& PlayerAbilityClasses()
     {
         SurfaceSet = Set;
     }
-    if (SurfaceSet)
+    if (bChapterOne)
+    {
+        AddChapterOneReactions(Found, SurfaceSet, Set);
+    }
+    else if (SurfaceSet)
     {
         const FName SurfaceChange(L"GAB_SurfaceChange_C", FNAME_Find);
         const TArray<UClass*>& Abilities = SurfaceSet->GameplayAbilities;
@@ -2170,9 +2220,9 @@ static const TArray<UClass*>& PlayerAbilityClasses()
 }
 
 // One of those, by a part of its name (DanceGrenade_Stun, GAB_AthenaDBNO_C).
-static UClass* PlayerAbilityClass(const wchar_t* Name)
+static UClass* PlayerAbilityClass(const wchar_t* Name, bool bChapterOne)
 {
-    for (UClass* Ability : PlayerAbilityClasses())
+    for (UClass* Ability : PlayerAbilityClasses(bChapterOne))
     {
         if (Ability->GetName().Contains(Name, ESearchCase::CaseSensitive))
         {
@@ -2182,9 +2232,14 @@ static UClass* PlayerAbilityClass(const wchar_t* Name)
     return nullptr;
 }
 
-static UClass* DanceStunAbilityClass()
+static UClass* DanceStunAbilityClass(bool bChapterOne)
 {
-    static UClass* Found = PlayerAbilityClass(L"DanceGrenade_Stun");
+    if (bChapterOne)
+    {
+        static UClass* ChapterOne = PlayerAbilityClass(L"DanceGrenade_Stun", true);
+        return ChapterOne;
+    }
+    static UClass* Found = PlayerAbilityClass(L"DanceGrenade_Stun", false);
     return Found;
 }
 
@@ -2221,11 +2276,22 @@ static void GiveAbility(UAbilitySystemComponent* AbilitySystem, UClass* AbilityC
     SpecStruct->DestroyStruct(SpecStorage.GetData());
 }
 
-static void GivePlayerAbilities(UAbilitySystemComponent* AbilitySystem)
+static void GivePlayerAbilities(UAbilitySystemComponent* AbilitySystem, bool bChapterOne)
 {
-    for (UClass* AbilityClass : PlayerAbilityClasses())
+    for (UClass* AbilityClass : PlayerAbilityClasses(bChapterOne))
     {
         GiveAbility(AbilitySystem, AbilityClass);
+    }
+    static int32_t LoggedReactions = 0;
+    if (bChapterOne && AbilitySystem && LoggedReactions < 2)
+    {
+        ++LoggedReactions;
+        const auto Status = [AbilitySystem](UClass* Ability)
+        {
+            return !Ability ? L"not in sets" : AbilitySystem->FindAbilitySpecFromClass(Ability) ? L"granted" : L"not granted";
+        };
+        UE_LOG(LogAthenaBots, Log, TEXT("Chapter 1 bot abilities: dance %s, surface %s"),
+            Status(DanceStunAbilityClass(true)), Status(PlayerAbilityClass(L"GAB_SurfaceChange_C", true)));
     }
 }
 
@@ -2904,7 +2970,7 @@ bool FCoreAthenaBotController::SpawnPawnAt(const FVector& Location, float Yaw, b
                 Pawn->HasCustomizationLoadout() && FFortAthenaLoadout::HasGlider() ? *NameOf(reinterpret_cast<UObject*>(static_cast<UAthenaGliderItemDefinition*>(Pawn->GetCosmeticLoadout()->Glider))) : L"-");
         }
     }
-    GivePlayerAbilities(static_cast<UAbilitySystemComponent*>(Pawn->AbilitySystemComponent));
+    GivePlayerAbilities(static_cast<UAbilitySystemComponent*>(Pawn->AbilitySystemComponent), Manager->UseChapterOneDecisions());
     LogTrapTargeting(Pawn);
     // A large team game's pawns are relevant to their whole team, as a player's new pawn is (AFortGameModeAthena's
     // FinishRestartPlayer, 3.2 0x9B6310: bIsLargeTeamGame and not 50v50): the bot shows on its teammates' map wherever
@@ -3986,6 +4052,16 @@ void FCoreAthenaBotController::Tick(float Now, float DeltaSeconds)
         if (bStunned != bDanceStunned)
         {
             bDanceStunned = bStunned;
+            if (Manager->UseChapterOneDecisions())
+            {
+                // Let the game play and end its own dance. Publish both the pawn
+                // and the owner of the ability system on the two transitions only.
+                Pawn->ForceNetUpdate();
+                if (AFortPlayerStateAthena* Owner = GetPlayerState())
+                {
+                    Owner->ForceNetUpdate();
+                }
+            }
             UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: %s %s a boogie bomb's dance"), *BotName, bStunned ? L"is caught in" : L"is free of");
         }
         if (bStunned)
@@ -8331,7 +8407,7 @@ bool FCoreAthenaBotController::IsDanceStunned() const
             return true;
         }
     }
-    UClass* AbilityClass = DanceStunAbilityClass();
+    UClass* AbilityClass = DanceStunAbilityClass(Manager->UseChapterOneDecisions());
     FGameplayAbilitySpec* Spec = AbilityClass ? AbilitySystem->FindAbilitySpecFromClass(AbilityClass) : nullptr;
     return Spec && Spec->ActiveCount > 0;
 }
