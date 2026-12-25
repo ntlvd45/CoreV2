@@ -842,7 +842,7 @@ private:
     // TrackingErrorUpdateInterval.
     void UpdateTrackingError(AFortPawn* Target, float Now, bool bNewTarget);
     // The target is out of sight behind a player's builds right around it (it boxed itself in).
-    bool IsTargetBoxedIn(AFortPawn* Target) const;
+    bool IsTargetBoxedIn(const FVector& TargetLocation) const;
     void LogMovementDiagnostics();
     // 21.40's _Loot for containers: walk to the nearest unsearched chest or ammo box and search it (its own
     // ServerOnAttemptInteract), then take what comes out. A new one is looked for within MaxDistance.

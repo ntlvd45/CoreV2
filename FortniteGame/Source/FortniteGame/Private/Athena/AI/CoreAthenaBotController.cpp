@@ -4767,9 +4767,15 @@ void FCoreAthenaBotController::UpdateCurrentTarget(float Now)
     }
 
     // Out of sight behind the builds it just put up around itself, the last target isn't forgotten (RangeAttack breaks in).
-    if (!NewTarget && Previous && !Previous->bIsDying && Now - LastTargetInSightTime < 15.0f && (LocationOf(Previous) - Location).Size() < 3000.0f && IsTargetBoxedIn(Previous))
+    const bool bRememberSight = !bWarmup && Manager->UseChapterOneDecisions();
+    if (!NewTarget && Previous && !Previous->bIsDying && !Previous->IsPendingKill() && Now - LastTargetInSightTime < 15.0f
+        && (!bRememberSight || FCoreChapterOneSight::PressureWall(AIBotSkills.SkillLevel, Previous == LastSeenTarget.Get(), Now - LastTargetSensedTime)))
     {
-        NewTarget = Previous;
+        const FVector BoxLocation = bRememberSight ? LastSeenTargetLocation : LocationOf(Previous);
+        if ((BoxLocation - Location).Size() < 3000.0f && IsTargetBoxedIn(BoxLocation))
+        {
+            NewTarget = Previous;
+        }
     }
     // Nor is one that just ducked behind cover: the bot remembers it for TargetForgetTime, while within
     // TargetForgetDistance of where it last saw it (Phoebe's ThreatLKP forget time and distance), and RangeAttack aims
@@ -4781,7 +4787,8 @@ void FCoreAthenaBotController::UpdateCurrentTarget(float Now)
         NewTarget = Previous;
         // For LoseSightTime after it went out of view it is still sensed where it really is (UAISense_Sight keeps the
         // stimulus that long in Phoebe's perception); its last known position only stays put after that.
-        if (Now - LastTargetSensedTime < TargetLoseSightTime)
+        // In Chapter 1 remember the corner. A new sighting, sound or squad mark can move it again.
+        if (!bRememberSight && Now - LastTargetSensedTime < TargetLoseSightTime)
         {
             LastSeenTargetLocation = LocationOf(Previous);
         }
@@ -5751,6 +5758,13 @@ void FCoreAthenaBotController::ManageWeapon(float Now)
     // Out of a fight a player tops the magazine up, then the other guns.
     if (!IsInCombat(Now) && Now >= NextWeaponSwitch && Now - LastMascotShotTime > 2.0f)
     {
+        // Losing sight for one perception update doesn't mean the fight ended. A half-full gun
+        // is worth keeping out for the next peek, even when another weapon needs reloading.
+        if (State == ECoreAthenaBotState::Landed && Manager->UseChapterOneDecisions() && Target && Target == LastSeenTarget.Get()
+            && FCoreChapterOneSight::KeepReady((LastSeenTargetLocation - LastKnownPosition).Size(), Now - LastTargetSensedTime, Entry.LoadedAmmo, Entry.ClipSize))
+        {
+            return;
+        }
         if (Entry.LoadedAmmo < Entry.ClipSize && bHasReserve)
         {
             StartReload(Now);
@@ -6746,7 +6760,15 @@ bool FCoreAthenaBotController::RangeAttack(float Now)
         return false;
     }
     const FVector Location = LocationOf(Pawn);
-    const FVector TargetLocation = LocationOf(Target);
+    const bool bFromMemory = State == ECoreAthenaBotState::Landed && Manager->UseChapterOneDecisions() && !bHasVisualLineOfSightOnTarget;
+    if (bFromMemory && Target != LastSeenTarget.Get())
+    {
+        // Damage alone can nominate an unseen shooter. Never aim at another opponent's remembered position.
+        StopFiring();
+        SetTargeting(false);
+        return false;
+    }
+    const FVector TargetLocation = bFromMemory ? LastSeenTargetLocation : LocationOf(Target);
     const float Distance = (TargetLocation - Location).Size();
     const bool bArmed = HasUsableWeapon();
     // Skydiving or gliding (its weapon holstered, CanFireWeapon), a bot neither shoots, swings nor aims down sights, as a
@@ -6783,7 +6805,8 @@ bool FCoreAthenaBotController::RangeAttack(float Now)
                 return false;
             }
         }
-        if (Now - LastTargetInSightTime > 15.0f || Distance > 3000.0f || !IsTargetBoxedIn(Target))
+        const bool bBreakIn = !bFromMemory || FCoreChapterOneSight::PressureWall(AIBotSkills.SkillLevel, Target == LastSeenTarget.Get(), Now - LastTargetSensedTime);
+        if (!bBreakIn || Now - LastTargetInSightTime > 15.0f || Distance > 3000.0f || !IsTargetBoxedIn(TargetLocation))
         {
             // Behind cover: while it remembers the enemy (UpdateCurrentTarget), an armed bot holds its aim on where it
             // last saw it, aiming down sights without firing, and closes in on that spot (CoreV2 #349). The storm comes
@@ -6795,7 +6818,13 @@ bool FCoreAthenaBotController::RangeAttack(float Now)
             StopFiring();
             FaceTowards(FVector(LastSeenTargetLocation.X, LastSeenTargetLocation.Y, LastSeenTargetLocation.Z + 20.0f), Now, 0.5f);
             SetTargeting(bCanFire && !bPickaxeEquipped && ReloadUntil <= 0.0f && FacingError() < 45.0f && WantsTargeting(Now, (LastSeenTargetLocation - Location).Size()));
-            if (Dist2D(Location, LastSeenTargetLocation) > 300.0f)
+            // Expect a quick second peek before running straight around the corner.
+            if (bFromMemory && bCanFire && !bPickaxeEquipped && ReloadIndex < 0 && !Target->bIsDBNO
+                && FCoreChapterOneSight::HoldAngle(AIBotSkills.SkillLevel, Distance, Now - LastTargetSensedTime, Now - LastHurtTime < 1.0f))
+            {
+                StopMoving();
+            }
+            else if (Dist2D(Location, LastSeenTargetLocation) > 300.0f)
             {
                 MoveTowards(LastSeenTargetLocation, Now, 250.0f);
             }
@@ -6843,7 +6872,7 @@ bool FCoreAthenaBotController::RangeAttack(float Now)
     // DelayBeforeFirstShot has passed (bReady waits both from TargetAcquiredTime). Epic's sight reaction delays the
     // stimulus before the aim reacts; Core's perception runs every 0.25 s, so the delay is applied here instead.
     const FCoreAthenaBotAimingSkills& Aiming = AIBotSkills.Aiming;
-    if (Target != TrackedTarget.Get() || Now - LastTargetInSightTime > 1.0f)
+    if (Target != TrackedTarget.Get() || (!bFromMemory && Now - LastTargetInSightTime > 1.0f))
     {
         TrackedTarget = Target;
         TrackedTargetLocation = TargetLocation;
@@ -6922,7 +6951,11 @@ bool FCoreAthenaBotController::RangeAttack(float Now)
         AimError = FVector(-Toward.Y * Offset, Toward.X * Offset, 0.0f);
     }
     FaceTowards(FVector(TrackedTargetLocation.X, TrackedTargetLocation.Y, TrackedTargetLocation.Z + 20.0f) + AimError, Now, 0.5f);
-    LastTargetInSightTime = Now;
+    // Firing into a wall cannot refresh sight. Reacquiring the player still takes reaction time.
+    if (!bFromMemory)
+    {
+        LastTargetInSightTime = Now;
+    }
 
     // Keep a fighting distance: close in from afar, back off when too close (a shotgun or the pickaxe wants it close).
     // With the storm closing in (ShouldHeadForSafeZone), it fights on the way: it keeps heading in, shooting, instead
@@ -7335,15 +7368,15 @@ void FCoreAthenaBotController::StopCrouch(float Now)
     }
 }
 
-bool FCoreAthenaBotController::IsTargetBoxedIn(AFortPawn* Target) const
+bool FCoreAthenaBotController::IsTargetBoxedIn(const FVector& TargetLocation) const
 {
     AFortPlayerPawnAthena* Pawn = GetPawn();
-    if (!Pawn || !Target)
+    if (!Pawn)
     {
         return false;
     }
     const FVector From = LocationOf(Pawn) + FVector(0.0f, 0.0f, 50.0f);
-    const FVector To = LocationOf(Target) + FVector(0.0f, 0.0f, 20.0f);
+    const FVector To = TargetLocation + FVector(0.0f, 0.0f, 20.0f);
     FVector Hit;
     UObject* HitActor = nullptr;
     UObject* HitComponent = nullptr;
@@ -11523,7 +11556,7 @@ bool FCoreAthenaBotController::OffensiveBuilding(float Now, AFortPawn* Target)
         return false;
     }
     const FVector Location = LocationOf(Pawn);
-    const FVector TargetLocation = LocationOf(Target);
+    const FVector TargetLocation = Manager->UseChapterOneDecisions() && !bHasVisualLineOfSightOnTarget ? LastSeenTargetLocation : LocationOf(Target);
     const float Distance = Dist2D(Location, TargetLocation);
     const bool bAbove = TargetLocation.Z - Location.Z > 250.0f;
     // Without the line of sight, RangeAttack only gets here for a target in a build of its own (IsTargetBoxedIn).

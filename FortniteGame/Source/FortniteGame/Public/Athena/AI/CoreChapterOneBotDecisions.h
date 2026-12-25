@@ -2,6 +2,27 @@
 
 #include <stdint.h>
 
+struct FCoreChapterOneSight
+{
+    // One short attempt at the piece that cut off sight. Sound and squad marks aren't visual contact.
+    static constexpr bool PressureWall(float Skill, bool bSameTarget, float SinceSight)
+    {
+        const float Window = Skill >= 2000.0f ? 2.5f : Skill >= 1000.0f ? 1.8f : 1.2f;
+        return bSameTarget && SinceSight >= 0.0f && SinceSight < Window;
+    }
+
+    static constexpr bool KeepReady(float Distance, float SinceSight, int32_t Loaded, int32_t Clip)
+    {
+        return Distance <= 3000.0f && SinceSight >= 0.0f && SinceSight < 2.5f && Clip > 0 && Loaded >= (Clip + 1) / 2;
+    }
+
+    static constexpr bool HoldAngle(float Skill, float Distance, float SinceSight, bool bUnderFire)
+    {
+        return !bUnderFire && Skill >= 1000.0f && Distance > 600.0f && Distance <= 3000.0f
+            && SinceSight >= 0.0f && SinceSight < (Skill >= 2000.0f ? 1.1f : 0.7f);
+    }
+};
+
 // A top-up can be abandoned sooner than an empty gun can be put away.
 // Times are seconds. Distances are in Unreal units (cm).
 struct FCoreChapterOneReload

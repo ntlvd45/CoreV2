@@ -5,6 +5,28 @@
 
 using Rules = FCoreChapterOneBotDecisions;
 
+static void TestSightLoss()
+{
+    using Sight = FCoreChapterOneSight;
+    static_assert(Sight::PressureWall(1300, true, 0.6f));
+    static_assert(!Sight::PressureWall(1300, false, 0.6f));
+    static_assert(!Sight::PressureWall(1300, true, -1));
+    static_assert(!Sight::PressureWall(1300, true, 2.1f));
+    static_assert(Sight::PressureWall(2400, true, 2.1f));
+    static_assert(!Sight::PressureWall(3000, true, 3));
+    // Keep a useful magazine ready for a second peek, but let a nearly empty gun reload.
+    static_assert(Sight::KeepReady(1200, 0.4f, 4, 8));
+    static_assert(!Sight::KeepReady(1200, 0.4f, 3, 8));
+    static_assert(!Sight::KeepReady(1200, 0.4f, 0, 0));
+    static_assert(!Sight::KeepReady(1200, 3, 4, 8));
+    static_assert(!Sight::KeepReady(4000, 0.4f, 4, 8));
+    static_assert(Sight::HoldAngle(2300, 1400, 0.5f, false));
+    static_assert(!Sight::HoldAngle(500, 1400, 0.5f, false));
+    static_assert(!Sight::HoldAngle(2300, 1400, 0.5f, true));
+    static_assert(!Sight::HoldAngle(2300, 1400, 1.5f, false));
+    static_assert(!Sight::HoldAngle(2300, 250, 0.5f, false));
+}
+
 static void TestReloadUnderPressure()
 {
     using Reload = FCoreChapterOneReload;
@@ -141,6 +163,7 @@ int main()
     }
     std::puts("Ramp turns: 80 bearings, skill, materials, health, height and landing bounds passed.");
     TestSquadLoot();
+    TestSightLoss();
     TestReloadUnderPressure();
     TestLanding();
     static_assert(!Rules::Enabled(0, true, false, false));
