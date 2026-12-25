@@ -4906,6 +4906,8 @@ void FCoreAthenaBotController::UpdateCurrentTarget(float Now)
     }
     if (bInSight && (!bHasVisualLineOfSightOnTarget || NewTarget != Previous))
     {
+        // Reacquiring an opponent starts a fresh exchange. An old hit is no reason to rush them.
+        LastOpeningHitTime = -100.0f;
         TargetVisibleSince = Now;
     }
     bHasVisualLineOfSightOnTarget = bInSight;
@@ -7345,8 +7347,18 @@ bool FCoreAthenaBotController::RangeAttack(float Now)
     {
         const bool bCloseWeapon = Equipped->Type == ECoreAthenaBotWeaponType::Shotgun || Equipped->Type == ECoreAthenaBotWeaponType::SMG;
         const bool bReady = Equipped->LoadedAmmo > 0 && ReloadUntil <= 0.0f && Now - LastHurtTime >= 2.0f;
-        const float PushRange = FCoreChapterOneBotDecisions::PushRange(IdealAttackRange, AIBotSkills.SkillLevel,
-            Pawn->GetHealth() + Pawn->GetShield(), bCloseWeapon, bReady);
+        const float Health = Pawn->GetHealth() + Pawn->GetShield();
+        float PushRange = FCoreChapterOneBotDecisions::PushRange(IdealAttackRange, AIBotSkills.SkillLevel, Health, bCloseWeapon, bReady);
+        if (ShotAtTarget.Get() == Target && Distance <= 3200.0f && Now - LastOpeningHitTime <= 2.5f
+            && !Manager->IsBehindBarrier(Location, TargetLocation))
+        {
+            // Keep normal cover, flanking and storm priorities. Only shorten the preferred
+            // range while we can actually see and follow up on our own hit.
+            PushRange = FCoreChapterOneBotDecisions::PressRange(PushRange, AIBotSkills.SkillLevel, Health, Now - LastOpeningHitTime,
+                Now - LastHurtTime, bCloseWeapon, Equipped->Type == ECoreAthenaBotWeaponType::AssaultRifle, Equipped->LoadedAmmo,
+                bCanFire && ReloadIndex < 0 && ReloadUntil <= 0.0f && Now >= CoverEndTime
+                && (Equipped->Type != ECoreAthenaBotWeaponType::SMG || Equipped->LoadedAmmo >= 6));
+        }
         if (Distance > PushRange && IsOkToReachLocation(TargetLocation, Now))
         {
             IdealAttackRange = PushRange;
@@ -7522,7 +7534,21 @@ bool FCoreAthenaBotController::RangeAttack(float Now)
     if (bReady && bLoaded && bCanFire && !bFiring && !bLauncherTooClose && !bOutOfReach && !bNeedsTargeting)
     {
         NoteShot(Target, Distance, Now);
+        // FireShot may use the weapon ability or Core's damage path. Remember only a
+        // confirmed change from this shot, never the opponent's remaining health.
+        const bool bObserveHit = Manager->UseChapterOneDecisions() && State == ECoreAthenaBotState::Landed
+            && bHasVisualLineOfSightOnTarget && !Target->bIsDBNO && !bPickaxeEquipped;
+        const float ShieldBefore = bObserveHit ? Target->GetShield() : 0.0f;
+        const float Before = bObserveHit ? Target->GetHealth() + ShieldBefore : 0.0f;
         FireShot(Target, Distance);
+        if (bObserveHit && ShotAtTarget.Get() == Target && !Target->bIsDying && !Target->bIsDBNO)
+        {
+            const float ShieldAfter = Target->GetShield();
+            if (FCoreChapterOneBotDecisions::OpeningHit(Before - (Target->GetHealth() + ShieldAfter), ShieldBefore > 0.0f && ShieldAfter <= 0.0f))
+            {
+                LastOpeningHitTime = Now;
+            }
+        }
         bFiring = true;
         if (ShotsFired++ == 0)
         {
@@ -7617,6 +7643,7 @@ void FCoreAthenaBotController::NoteShot(AFortPawn* Target, float Distance, float
         return;
     }
     ShotAtTarget = Target;
+    LastOpeningHitTime = -100.0f;
     ShotAtSince = Now;
     bShotAtHit = false;
     const FCoreAthenaBotController* const Victim = Manager->FindBot(reinterpret_cast<UObject*>(Target));
@@ -7635,6 +7662,14 @@ void FCoreAthenaBotController::NoteHit(const FCoreAthenaBotController* Victim, f
 {
 #if WITH_SERVER_CODE
     DamageDealt += Damage;
+    // Some native weapon hits are reported later by the victim. Don't carry a
+    // delayed report across a target switch or a break in sight.
+    if (Manager->UseChapterOneDecisions() && bHasVisualLineOfSightOnTarget && LastShotAtTime >= TargetVisibleSince
+        && Now - LastShotAtTime <= 1.0f && ShotAtTarget.Get() && ShotAtTarget.Get() == CurrentTarget.Get()
+        && ShotAtTarget.Get() == reinterpret_cast<AFortPawn*>(Victim->GetPawn()) && FCoreChapterOneBotDecisions::OpeningHit(Damage, false))
+    {
+        LastOpeningHitTime = Now;
+    }
     static int32_t Logged = 0;
     if (!bShotAtHit && ShotAtTarget.Get() && ShotAtTarget.Get() == reinterpret_cast<AFortPawn*>(Victim->GetPawn()))
     {

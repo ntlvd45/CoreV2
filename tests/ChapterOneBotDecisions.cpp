@@ -484,6 +484,21 @@ int main()
     std::puts("Revive: floor access, handover, combat priority and interruptions passed.");
 
     // Only close-range weapons with a ready, healthy shooter can use the shorter preferred range.
+    static_assert(Rules::OpeningHit(25, false));
+    static_assert(Rules::OpeningHit(5, true));
+    static_assert(!Rules::OpeningHit(0, true));
+    static_assert(!Rules::OpeningHit(24, false));
+    static_assert(Rules::PressRange(2500, 1500, 100, 1, 3, false, true, 6, true) == 1850);
+    static_assert(Rules::PressRange(2500, 2600, 100, 1, 3, false, true, 6, true) == 1450);
+    static_assert(Rules::PressRange(1200, 2600, 100, 1, 3, true, false, 2, true) == 700);
+    static_assert(Rules::PressRange(550, 2600, 100, 1, 3, true, false, 2, true) == 550);
+    static_assert(Rules::PressRange(2500, 500, 100, 1, 3, false, true, 6, true) == 2500);
+    static_assert(Rules::PressRange(2500, 1500, 80, 1, 3, false, true, 6, true) == 2500);
+    static_assert(Rules::PressRange(2500, 1500, 100, 1.5f, 1.2f, false, true, 6, true) == 2500);
+    static_assert(Rules::PressRange(2500, 1500, 100, 3, 4, false, true, 6, true) == 2500);
+    static_assert(Rules::PressRange(2500, 1500, 100, 1, 3, false, true, 5, true) == 2500);
+    static_assert(Rules::PressRange(2500, 1500, 100, 1, 3, false, true, 6, false) == 2500);
+    static_assert(Rules::PressRange(2500, 1500, 100, 1, 3, false, false, 6, true) == 2500);
     static_assert(Rules::PushRange(2000, 3000, 100, true, true) == 1600);
     static_assert(Rules::PushRange(2000, 2000, 100, true, true) == 1800);
     static_assert(Rules::PushRange(2000, 1000, 100, true, true) == 2000);

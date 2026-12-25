@@ -1358,6 +1358,7 @@ private:
     TWeakObjectPtr<AFortPawn> ShotAtTarget;
     float ShotAtSince = 0.0f;
     float LastShotAtTime = -100.0f;
+    float LastOpeningHitTime = -100.0f;
     bool bShotAtHit = false;
     float DamageDealt = 0.0f;
     float DamageTaken = 0.0f;

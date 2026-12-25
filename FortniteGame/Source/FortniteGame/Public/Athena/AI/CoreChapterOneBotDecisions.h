@@ -307,6 +307,24 @@ struct FCoreChapterOneBotDecisions
         return Closer < 800.0f ? 800.0f : Closer;
     }
 
+    static constexpr bool OpeningHit(float Damage, bool bShieldBroken)
+    {
+        return Damage >= 25.0f || (Damage > 0.0f && bShieldBroken);
+    }
+
+    static constexpr float PressRange(float Preferred, float Skill, float Health, float SinceHit, float SinceHurt,
+        bool bCloseWeapon, bool bRifle, int32_t Loaded, bool bReady)
+    {
+        // Leave enough in the magazine for the next peek. Counterfire ends the opportunity.
+        if (!bReady || (!bCloseWeapon && !bRifle) || Loaded < (bRifle ? 6 : 2) || Skill < 900.0f || Health < 90.0f
+            || SinceHit < 0.0f || SinceHit > 2.5f || SinceHurt < 1.0f || SinceHurt <= SinceHit)
+        {
+            return Preferred;
+        }
+        const float Limit = bRifle ? (Skill >= 2000.0f ? 1450.0f : 1850.0f) : (Skill >= 2000.0f ? 700.0f : 950.0f);
+        return Limit < Preferred ? Limit : Preferred;
+    }
+
     static constexpr bool RepeatedStormDetour(int32_t GiveUps, bool bInStorm, float Age, float Distance)
     {
         // The usual 20 m stuck area resets on the longer detours. Count returns to the
