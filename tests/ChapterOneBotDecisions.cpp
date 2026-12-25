@@ -5,6 +5,29 @@
 
 using Rules = FCoreChapterOneBotDecisions;
 
+static void TestPositioning()
+{
+    using Move = FCoreChapterOnePosition;
+    static_assert(Move::CanFlank(1300, 100, 1600, 0, 1, 2));
+    static_assert(!Move::CanFlank(600, 150, 1600, 0, 1, 2));
+    static_assert(!Move::CanFlank(1300, 99, 1600, 0, 1, 2));
+    static_assert(!Move::CanFlank(1300, 150, 900, 0, 1, 2));
+    static_assert(!Move::CanFlank(1300, 150, 2100, 384, 1, 2));
+    static_assert(!Move::CanFlank(1300, 150, 2100, 0, 0.7f, 2));
+    static_assert(Move::CanFlank(2200, 150, 2100, 0, 0.7f, 2));
+    static_assert(!Move::CanFlank(2200, 150, 2100, 0, 2, 1));
+    static_assert(Move::FlankSide(300, 750, 0) == -1);
+    static_assert(Move::FlankSide(-300, 750, 1) == 1);
+    static_assert(Move::FlankSide(-750, 750, 1) == 0);
+    static_assert(Move::FlankSide(0, 750, 1) != Move::FlankSide(0, 750, 2));
+    static_assert(Move::Walkable(35, 40) && !Move::Walkable(-42, 40));
+    static_assert(!Move::Walkable(0, 0));
+    static_assert(Move::KeepMoving(3, 5, 2.5f, 100));
+    static_assert(!Move::KeepMoving(3, 5, 2, 100));
+    static_assert(!Move::KeepMoving(5, 5, 4.9f, 100));
+    static_assert(!Move::KeepMoving(3, 5, 2.9f, 90));
+}
+
 static void TestSquadSupport()
 {
     using Squad = FCoreChapterOneSquad;
@@ -264,7 +287,9 @@ int main()
     }
     std::puts("Ramp turns: 80 bearings, skill, materials, health, height and landing bounds passed.");
     TestSquadLoot();
+    TestPositioning();
     TestSquadSupport();
+    std::puts("Squad: focus, reports, flank timing, spacing, floors and progress passed.");
     TestCoverHealing();
     TestRifleBursts();
     TestStrafing();

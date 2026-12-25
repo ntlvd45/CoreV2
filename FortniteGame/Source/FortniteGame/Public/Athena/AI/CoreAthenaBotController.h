@@ -764,6 +764,9 @@ private:
     void ClearNextDestination();
     // 8.30's _RangeAttack and _ManageWeapon, 21.40's _MeleeAttack.
     bool RangeAttack(float Now);
+    bool CanStepTo(const FVector& From, const FVector& To, float Now) const;
+    void PlanFlank(float Now, AFortPawn* Enemy, const TArray<FCoreAthenaBotController*>& SquadBots, const TArray<AFortPlayerPawnAthena*>& SquadPlayers);
+    bool MoveToFlank(float Now, AFortPawn* Enemy, const FVector& Here);
     // 21.40's UFortAthenaAIBotEvaluator_EvasiveManeuvers' overlays, run by RangeAttack while the bot fights a threat in
     // sight with a gun: a crouch held a while or a jump, chosen by ComputeRandomEvasiveManeuverOverlayType, then a short
     // wait (OnOverlayEvasiveManeuversExecutionStatusChanged) before the next. StopCrouch ends a crouch.
@@ -1200,6 +1203,14 @@ private:
     int32_t Emotes = 0;
     float StrafeSign = 1.0f;
     float NextStrafeChange = 0.0f;
+    // The squad reservation outlives the short move so two bots don't rotate in succession.
+    TWeakObjectPtr<AFortPawn> FlankTarget;
+    FVector FlankGoal;
+    float FlankUntil = 0.0f;
+    float FlankReservedUntil = 0.0f;
+    float NextFlankTime = 0.0f;
+    float FlankProgress = 0.0f;
+    float FlankRemaining = 0.0f;
     // The last look for a drop on the strafe's side and behind.
     float NextStrafeProbe = 0.0f;
     bool bDropBeside = false;

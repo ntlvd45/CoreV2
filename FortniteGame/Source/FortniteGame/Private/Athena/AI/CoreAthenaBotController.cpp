@@ -2693,6 +2693,12 @@ bool FCoreAthenaBotController::SpawnPawnAt(const FVector& Location, float Yaw, b
     bPathFollowing = false;
     bRegisteredInvoker = false;
     bLoggedMovement = false;
+    FlankUntil = FlankReservedUntil = NextFlankTime = 0.0f;
+    FlankTarget = nullptr;
+    if (Manager->UseChapterOneDecisions())
+    {
+        MarkedEnemyReactTime = 0.0f;
+    }
     bWeaponFireActive = false;
     HealingItem = nullptr;
     bHealingInStorm = false;
@@ -4858,6 +4864,21 @@ void FCoreAthenaBotController::UpdateCurrentTarget(float Now)
         TargetForgetDistance = RollWithDeviation(Perception.ThreatLKPForgetDistance, Perception.ThreatLKPForgetDistanceDeviation);
         TargetLoseSightTime = RollWithDeviation(Perception.LoseSightTime, Perception.LoseSightRandomDeviation);
     }
+    const bool bWasFlanking = FlankUntil > 0.0f;
+    if (bRememberSight && bInSight && !bTeammateDown && State == ECoreAthenaBotState::Landed
+        && (SquadBots.Num() > 0 || SquadPlayers.Num() > 0))
+    {
+        PlanFlank(Now, NewTarget, SquadBots, SquadPlayers);
+    }
+    else
+    {
+        FlankUntil = 0.0f;
+    }
+    if (bWasFlanking && Now >= FlankUntil)
+    {
+        FlankUntil = 0.0f;
+        StopMoving();
+    }
     // Hurt by an enemy it doesn't see, it stays alerted for ThreatAlertedForgetTime (rolled as it becomes alerted).
     if (!NewTarget && Attacker && CurrentAlertLevel < ECoreAlertLevel::Alerted)
     {
@@ -6761,6 +6782,175 @@ void FCoreAthenaBotController::CheckWeaponFireResult(float Now)
         bWorks ? L"works, the game fires it" : L"spent no ammo, Core fires it", WeaponFireAmmoBefore, AmmoNow, *NameOf(static_cast<UObject*>(Weapon->ActiveAbility)));
 }
 
+// A short change of angle is useful only on this floor. Sample the ground between the
+// two ends as well: a roof across an alley can be at exactly the same height.
+bool FCoreAthenaBotController::CanStepTo(const FVector& From, const FVector& To, float Now) const
+{
+#if WITH_SERVER_CODE
+    AFortPlayerPawnAthena* Pawn = GetPawn();
+    FCoreJumpReach Reach;
+    FVector Center;
+    float Radius = 0.0f;
+    UCharacterMovementComponent* Movement = Pawn ? static_cast<ACharacter*>(reinterpret_cast<APawn*>(Pawn))->CharacterMovement : nullptr;
+    if (!Movement || Movement->MovementMode != MoveWalking || Manager->IsBehindBarrier(From, To) || !IsOkToReachLocation(To, Now)
+        || (Manager->GetCurrentSafeZone(Center, Radius) && Dist2D(To, Center) > Radius)
+        || !GetJumpReach(Pawn, From, Reach))
+    {
+        return false;
+    }
+    const FVector Offset = To - From;
+    const FVector Knee(From.X, From.Y, Reach.Feet + Reach.StepHeight);
+    const FVector Head(From.X, From.Y, From.Z + 50.0f);
+    if (IsBlocked(Pawn, Knee, Knee + Offset) || IsBlocked(Pawn, Head, Head + Offset))
+    {
+        return false;
+    }
+    for (int32_t Step = 1; Step <= 4; ++Step)
+    {
+        const FVector Point = From + Offset * (static_cast<float>(Step) * 0.25f);
+        FVector Floor;
+        UObject* Actor = nullptr;
+        UObject* Component = nullptr;
+        if (!UKismetSystemLibrary::LineTraceSingle(Pawn, FVector(Point.X, Point.Y, Reach.Feet + Reach.StepHeight),
+            FVector(Point.X, Point.Y, Reach.Feet - Reach.StepHeight), 0, false, true, Floor, Actor, Component)
+            || (Actor && Cast<APawn>(Actor)) || !FCoreChapterOnePosition::Walkable(Floor.Z - Reach.Feet, Reach.StepHeight))
+        {
+            return false;
+        }
+    }
+    return true;
+#else
+    return false;
+#endif
+}
+
+void FCoreAthenaBotController::PlanFlank(float Now, AFortPawn* Enemy, const TArray<FCoreAthenaBotController*>& SquadBots,
+    const TArray<AFortPlayerPawnAthena*>& SquadPlayers)
+{
+#if WITH_SERVER_CODE
+    const bool bMoving = Now < FlankUntil;
+    if (!bMoving && Now < NextFlankTime)
+    {
+        return;
+    }
+    AFortPlayerPawnAthena* Pawn = GetPawn();
+    if (!Pawn || !Enemy || Enemy->bIsDBNO || HealingItem || IsReviving() || bHeadingForSafeZone || ReloadIndex >= 0
+        || bPickaxeEquipped || EquippedIndex < 0 || EquippedIndex >= WeaponList.Num() || WeaponList[EquippedIndex].LoadedAmmo <= 0
+        || Now < CoverEndTime || Now < ClimbEndTime || BuildQueue.Descriptors.Num() > 0
+        || (bMoving && Enemy != FlankTarget.Get()))
+    {
+        FlankUntil = 0.0f;
+        return;
+    }
+    const FVector Here = LastKnownPosition;
+    const FVector There = LastSeenTargetLocation;
+    const float Distance = Dist2D(Here, There);
+    if (!FCoreChapterOnePosition::CanFlank(AIBotSkills.SkillLevel, Pawn->GetHealth() + Pawn->GetShield(), Distance,
+        There.Z - Here.Z, Now - TargetVisibleSince, Now - LastHurtTime) || Distance > WeaponList[EquippedIndex].MaxAttackRange)
+    {
+        FlankUntil = 0.0f;
+        return;
+    }
+
+    // Only the first eligible squadmate gets the run. The rest keep their angle. Reuse
+    // perception's squad lists rather than scanning the lobby in the movement tick.
+    FVector Partner = Here;
+    bool bSupported = false;
+    for (const FCoreAthenaBotController* Mate : SquadBots)
+    {
+        if (Mate->FlankReservedUntil > Now && !Mate->IsDBNO())
+        {
+            FlankUntil = 0.0f;
+            return;
+        }
+        if (!bSupported && Mate->HasTargetInSight() && Mate->GetCurrentTarget() == Enemy && Mate->ShotAtTarget.Get() == Enemy
+            && !Mate->IsDBNO() && !Mate->HealingItem && Mate->ReloadIndex < 0 && !Mate->IsReviving()
+            && FCoreChapterOneSquad::Supporting(Dist2D(Here, Mate->LastKnownPosition), Now - Mate->LastShotAtTime))
+        {
+            Partner = Mate->LastKnownPosition;
+            bSupported = true;
+        }
+    }
+    // With a human partner, use their facing and a clear view of this opponent.
+    const FVector Eye = There + FVector(0.0f, 0.0f, 40.0f);
+    for (AFortPlayerPawnAthena* Player : SquadPlayers)
+    {
+        if (bSupported)
+        {
+            break;
+        }
+        const FVector At = LocationOf(Player);
+        if (!Player->bIsDBNO && !Player->bIsSkydiving && !Player->bIsParachuteOpen && Dist2D(Here, At) <= 3500.0f
+            && (reinterpret_cast<AActor*>(Player)->GetActorRotation().Vector() | Direction2D(At, There)) > 0.97f
+            && HasClearShot(Player, At + FVector(0.0f, 0.0f, 60.0f), Eye, Enemy))
+        {
+            Partner = At;
+            bSupported = true;
+        }
+    }
+    if (!bSupported)
+    {
+        FlankUntil = 0.0f;
+        NextFlankTime = FMath::Max(NextFlankTime, Now + 0.75f);
+        return;
+    }
+    if (bMoving)
+    {
+        return;
+    }
+    NextFlankTime = Now + RandomRange(4.0f, 7.0f);
+    const FVector Forward = Direction2D(Here, There);
+    const FVector Side(-Forward.Y, Forward.X, 0.0f);
+    const float Width = FMath::Clamp(Distance * 0.35f, 550.0f, 950.0f);
+    const float Sign = FCoreChapterOnePosition::FlankSide((Partner - Here) | Side, Width, BotIndex);
+    if (Sign == 0.0f)
+    {
+        return;
+    }
+    const FVector Spot = Here + Side * (Width * Sign) + Forward * 200.0f;
+    if (Dist2D(Spot, Partner) > 4000.0f || Dist2D(Spot, There) > WeaponList[EquippedIndex].MaxAttackRange
+        || !CanStepTo(Here, Spot, Now) || !HasClearShot(Pawn, Spot + FVector(0.0f, 0.0f, 60.0f), Eye, Enemy))
+    {
+        return;
+    }
+    static int32_t LoggedFlanks = 0;
+    if (LoggedFlanks++ < 15)
+    {
+        UE_LOG(LogAthenaBots, Log, TEXT("Chapter 1 squad: %s moves %.0f m to flank"), *BotName, Width / 100.0f);
+    }
+    FlankTarget = Enemy;
+    FlankGoal = Spot;
+    FlankUntil = Now + 3.0f;
+    FlankReservedUntil = Now + 4.0f;
+    FlankProgress = Now;
+    FlankRemaining = Dist2D(Here, Spot);
+    StopMoving();
+#endif
+}
+
+bool FCoreAthenaBotController::MoveToFlank(float Now, AFortPawn* Enemy, const FVector& Here)
+{
+    if (FlankUntil <= 0.0f)
+    {
+        return false;
+    }
+    const float Remaining = Dist2D(Here, FlankGoal);
+    if (Enemy != FlankTarget.Get() || !bHasVisualLineOfSightOnTarget || Enemy->bIsDBNO || bHeadingForSafeZone
+        || Now - LastHurtTime < 2.0f || ReloadIndex >= 0 || !FCoreChapterOnePosition::KeepMoving(Now, FlankUntil, FlankProgress, Remaining))
+    {
+        FlankUntil = 0.0f;
+        StopMoving();
+        return false;
+    }
+    if (Remaining < FlankRemaining - 40.0f)
+    {
+        FlankRemaining = Remaining;
+        FlankProgress = Now;
+    }
+    MoveTowards(FlankGoal, Now, 70.0f);
+    return true;
+}
+
 bool FCoreAthenaBotController::RangeAttack(float Now)
 {
 #if WITH_SERVER_CODE
@@ -7037,6 +7227,10 @@ bool FCoreAthenaBotController::RangeAttack(float Now)
     else if (ClimbRamp(Now))
     {
         // Up its own ramps, firing.
+    }
+    else if (Manager->UseChapterOneDecisions() && MoveToFlank(Now, Target, Location))
+    {
+        // Keep aiming and firing while the squadmate holds the original angle.
     }
     else if (OffensiveBuilding(Now, Target))
     {

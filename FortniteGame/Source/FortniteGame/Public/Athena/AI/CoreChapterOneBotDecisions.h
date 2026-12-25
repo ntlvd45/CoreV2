@@ -2,6 +2,39 @@
 
 #include <stdint.h>
 
+struct FCoreChapterOnePosition
+{
+    static constexpr bool CanFlank(float Skill, float Health, float Distance, float Height, float VisibleFor, float SinceHit)
+    {
+        return Skill >= 1000.0f && Health >= 100.0f && Distance >= 1400.0f && Distance <= 4200.0f
+            && Height >= -250.0f && Height <= 250.0f && VisibleFor >= (Skill >= 2000.0f ? 0.6f : 1.0f) && SinceHit >= 2.0f;
+    }
+
+    static constexpr float FlankSide(float AllyOffset, float Width, int32_t Index)
+    {
+        // Already shooting from different angles? Keep them. Otherwise move away from our teammate.
+        if (AllyOffset <= -Width || AllyOffset >= Width)
+        {
+            return 0.0f;
+        }
+        if (AllyOffset > 100.0f || AllyOffset < -100.0f)
+        {
+            return AllyOffset > 0.0f ? -1.0f : 1.0f;
+        }
+        return Index % 2 == 0 ? 1.0f : -1.0f;
+    }
+
+    static constexpr bool Walkable(float Delta, float StepHeight)
+    {
+        return StepHeight > 0.0f && Delta >= -StepHeight && Delta <= StepHeight;
+    }
+
+    static constexpr bool KeepMoving(float Now, float Until, float LastProgress, float Remaining)
+    {
+        return Now < Until && Now - LastProgress < 0.8f && Remaining > 90.0f;
+    }
+};
+
 struct FCoreChapterOneSquad
 {
     static constexpr bool FreshReport(float Due, float Now)
