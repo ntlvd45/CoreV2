@@ -197,6 +197,20 @@ struct FCoreChapterOneBotDecisions
         return bInteraction && (Height > 200.0f || Height < -200.0f);
     }
 
+    static constexpr bool StairRise(float NearRise, float FarRise, float StepHeight)
+    {
+        // Samples 80 cm apart. Allow a continuous ramp or several shallow steps, not a single ledge.
+        return NearRise >= 8.0f && NearRise <= 70.0f && FarRise - NearRise >= 8.0f
+            && FarRise - NearRise <= 70.0f && StepHeight >= 8.0f
+            && FarRise - 2.0f * NearRise <= StepHeight && 2.0f * NearRise - FarRise <= StepHeight;
+    }
+
+    static constexpr float HarvestGoal(float Skill)
+    {
+        // Enough for 8 to 16 pieces. Extra resources can still come from floor loot or eliminations.
+        return Skill <= 0.0f ? 80.0f : Skill >= 3000.0f ? 160.0f : 80.0f + 80.0f * Skill / 3000.0f;
+    }
+
     static constexpr bool FollowPlayer(float Distance, float Height, bool bReturning, bool bArmed, bool bNavigation)
     {
         // Leave room to loot the next house, but close the gap before resuming a detour.

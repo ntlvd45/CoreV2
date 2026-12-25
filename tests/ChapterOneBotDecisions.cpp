@@ -245,6 +245,15 @@ static void TestSquadLoot()
 
 int main()
 {
+    static_assert(Rules::StairRise(40, 85, 45));
+    static_assert(Rules::StairRise(60, 120, 45));
+    static_assert(!Rules::StairRise(45, 45, 45));
+    static_assert(!Rules::StairRise(90, 180, 45));
+    static_assert(!Rules::StairRise(12, 80, 45));
+    static_assert(!Rules::StairRise(-40, -85, 45));
+    static_assert(Rules::HarvestGoal(0) == 80);
+    static_assert(Rules::HarvestGoal(1500) == 120);
+    static_assert(Rules::HarvestGoal(3500) == 160);
     static_assert(!Rules::FollowPlayer(1400, 0, false, true, true));
     static_assert(Rules::FollowPlayer(1401, 0, false, true, true));
     static_assert(Rules::FollowPlayer(950, 0, true, true, false));

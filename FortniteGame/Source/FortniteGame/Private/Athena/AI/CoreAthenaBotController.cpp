@@ -568,6 +568,37 @@ static bool IsSteepSlopeAhead(AFortPlayerPawnAthena* Pawn, const FVector& Locati
     return Near - Under > 70.0f && Far - Near > 90.0f;
 }
 
+// A knee-height trace also hits stairs. Sample their rise only when steering is blocked
+// or a bot is about to swing. Map stairs need not be player-built ramp classes.
+static bool HasStairsAhead(AFortPlayerPawnAthena* Pawn, const FVector& Location, const FVector& Way)
+{
+    FCoreJumpReach Reach;
+    if (Way.SizeSquared() < 0.01f || !GetJumpReach(Pawn, Location, Reach))
+    {
+        return false;
+    }
+    const auto RiseAt = [&](float Distance, float& Rise)
+    {
+        const FVector Point = Location + Way * Distance;
+        FVector Hit;
+        UObject* Actor = nullptr;
+        UObject* Component = nullptr;
+        if (!UKismetSystemLibrary::LineTraceSingle(Pawn, FVector(Point.X, Point.Y, Reach.Feet + 150.0f),
+            FVector(Point.X, Point.Y, Reach.Feet - 10.0f), 0, false, true, Hit, Actor, Component) || (Actor && Cast<APawn>(Actor)))
+        {
+            return false;
+        }
+        Rise = Hit.Z - Reach.Feet;
+        return true;
+    };
+    float NearRise = 0.0f;
+    float FarRise = 0.0f;
+    const FVector Head = Location + FVector(0.0f, 0.0f, 60.0f);
+    return RiseAt(80.0f, NearRise) && RiseAt(160.0f, FarRise)
+        && FCoreChapterOneBotDecisions::StairRise(NearRise, FarRise, Reach.StepHeight)
+        && !IsBlocked(Pawn, Head, Head + Way * 160.0f + FVector(0.0f, 0.0f, FarRise));
+}
+
 // The trace type (ETraceTypeQuery) of the game's weapon trace channel: the custom channel FCC_Trace_Weapon in
 // UCollisionProfile's DefaultChannelResponses (DefaultEngine.ini). The engine maps trace types to channels in channel
 // order, Visibility and Camera first (UCollisionProfile::LoadProfileConfig). Player-built pieces are what weapons hit
@@ -7843,7 +7874,7 @@ bool FCoreAthenaBotController::GoForObjectivePickup(float Now)
         ObjectiveTarget = nullptr;
         return false;
     }
-    MoveTowards(PickupLocation, Now, 50.0f, Manager->UseChapterOneDecisions());
+    MoveTowards(PickupLocation, Now, 50.0f, EMovePurpose::Loot);
     return true;
 #else
     return false;
@@ -8006,7 +8037,7 @@ bool FCoreAthenaBotController::Loot(float Now, float MaxDistance)
         NextLootSearch = 0.0f;
         return false;
     }
-    MoveTowards(PickupLocation, Now, 50.0f, Manager->UseChapterOneDecisions());
+    MoveTowards(PickupLocation, Now, 50.0f, EMovePurpose::Loot);
     return true;
 #else
     return false;
@@ -9076,7 +9107,7 @@ bool FCoreAthenaBotController::SelectNextPOI(float Now)
 #endif
 }
 
-void FCoreAthenaBotController::MoveTowards(const FVector& Destination, float Now, float AcceptanceRadius, bool bInteraction)
+void FCoreAthenaBotController::MoveTowards(const FVector& Destination, float Now, float AcceptanceRadius, EMovePurpose Purpose)
 {
 #if WITH_SERVER_CODE
     const FBotTimeScope Time(*Manager, false);
@@ -9091,7 +9122,14 @@ void FCoreAthenaBotController::MoveTowards(const FVector& Destination, float Now
     const FVector Location = LocationOf(Pawn);
     // A chest or downed teammate can be directly overhead. Let the navmesh route via
     // stairs instead of continuously stopping the path at the foot of the building.
+    const bool bInteraction = Purpose != EMovePurpose::Travel && Manager->UseChapterOneDecisions();
+    bApproachingLoot = bInteraction && Purpose == EMovePurpose::Loot;
     const bool bChangingFloor = FCoreChapterOneBotDecisions::NeedsFloorChange(bInteraction, Destination.Z - Location.Z);
+    if (bChangingFloor)
+    {
+        // A squadmate's usual following distance is wider than a stairwell.
+        AcceptanceRadius = FMath::Min(AcceptanceRadius, 60.0f);
+    }
     if (bPathFollowing && FCoreChapterOneBotDecisions::NeedsFloorChange(bInteraction, Destination.Z - PathGoal.Z))
     {
         // A new interaction at the same XY can be on a different floor from the old goal.
@@ -9747,6 +9785,11 @@ void FCoreAthenaBotController::SteerAroundObstacles(FVector& Direction, float No
     {
         return;
     }
+    if (Manager->UseChapterOneDecisions() && HasStairsAhead(Pawn, Location, Direction))
+    {
+        // Keep the movement input along the flight instead of jumping or turning aside.
+        return;
+    }
     static int32_t LoggedObstacles = 0;
     if (Obstacle && LoggedObstacles++ < 12)
     {
@@ -9851,7 +9894,8 @@ bool FCoreAthenaBotController::AvoidDrop(FVector& Direction, const FVector& Stee
     }
     static int32_t Logged = 0;
     const bool bLog = Logged < 20;
-    if (BreakDownFromRoof(Now, SteerGoal))
+    if (!bApproachingLoot && (!Manager->UseChapterOneDecisions() || bHeadingForSafeZone || StuckSeconds >= 6.0f)
+        && BreakDownFromRoof(Now, SteerGoal))
     {
         bHeldAtDrop = true;
         return true;
@@ -10352,7 +10396,7 @@ bool FCoreAthenaBotController::SearchContainer(float Now, float MaxDistance)
         NextContainerSearch = 0.0f;
         return false;
     }
-    MoveTowards(ContainerLocation, Now, 100.0f, Manager->UseChapterOneDecisions());
+    MoveTowards(ContainerLocation, Now, 100.0f, EMovePurpose::Loot);
     return true;
 #else
     return false;
@@ -10719,7 +10763,7 @@ bool FCoreAthenaBotController::SearchSupplyDrop(float Now)
             SupplyDropTarget = nullptr;
             return false;
         }
-        MoveTowards(DropLocation, Now, 150.0f, bChapterOne);
+        MoveTowards(DropLocation, Now, 150.0f, EMovePurpose::Loot);
         return true;
     }
     // Held as a player holds it; one broken off starts again.
@@ -11101,7 +11145,9 @@ void FCoreAthenaBotController::StopHarvesting()
         // The next harvest on the way waits the harvest skill set's delay, a quarter of it while the bot can't pay for more
         // than a few pieces (Core's); the time spent here doesn't count against the way to its next spot (SelectNextPOI).
         const float Delay = FMath::Max(RollWithDeviation(AIBotSkills.DelayBetweenHarvest, AIBotSkills.DeviationTimeBetweenHarvest), 0.0f);
-        NextHarvestTime = LastTickTime + (Materials[0] + Materials[1] + Materials[2] < 50 ? Delay * 0.25f : Delay);
+        const bool bLow = Materials[0] + Materials[1] + Materials[2] < 50;
+        const float Pause = bLow ? Delay * 0.25f : Delay;
+        NextHarvestTime = LastTickTime + (Manager->UseChapterOneDecisions() ? FMath::Max(Pause, bLow ? 8.0f : 14.0f) : Pause);
         // Harvest looks for the next target at once otherwise, whatever the delay.
         NextHarvestSearch = FMath::Max(NextHarvestSearch, LastTickTime + 3.0f);
         POITravelStartTime += FMath::Clamp(LastTickTime - HarvestTargetTime, 0.0f, 20.0f);
@@ -11522,6 +11568,16 @@ bool FCoreAthenaBotController::FreeItself(float Now, const wchar_t* Why)
         return false;
     }
     const FVector Location = LocationOf(Pawn);
+    // Leave optional loot behind rather than demolishing a house for it. For travel, let
+    // path following and the door probe try a route before freeing a genuinely stuck bot.
+    if (bApproachingLoot || (Manager->UseChapterOneDecisions() && !bHeadingForSafeZone && StuckSeconds < 4.5f))
+    {
+        return false;
+    }
+    if (Manager->UseChapterOneDecisions() && !bHeadingForSafeZone && HasStairsAhead(Pawn, Location, WayAhead(Now, Location)))
+    {
+        return false;
+    }
     if (FindBuildingInTheWay(Now) || BreakDownFromRoof(Now, MoveGoal))
     {
         return true;
@@ -12806,7 +12862,14 @@ bool FCoreAthenaBotController::Harvest(float Now)
     // have no counterpart; 12.30's AI_skill_phoebe_bot_harvest holds only DelayBetweenHarvest, DeviationTimeBetweenHarvest,
     // HarvestingMaxDistance and WeakSpotHitProbability, and BT_Phoebe_Gameplay no harvest-amount check).
     const int32_t Total = Materials[0] + Materials[1] + Materials[2];
-    if (IsFighting(Now) || (!bHarvestToUnstick && Total >= 300))
+    const bool bChapterOne = Manager->UseChapterOneDecisions();
+    // ChooseGoal can enter Harvest directly. Apply the same budget and cooldown to that
+    // path as to HarvestOnTheWay, while keeping emergency exits available.
+    const bool bPause = bChapterOne && (Now < NextHarvestTime || Now < DetourUntil || bHeadingForSafeZone
+        || CurrentTarget.Get() || CurrentAlertLevel != ECoreAlertLevel::Unaware || Now - LastHurtTime < 8.0f
+        || !HasUsableWeapon() || (Target && Now - HarvestTargetTime >= 4.0f));
+    const float Wanted = bChapterOne ? FCoreChapterOneBotDecisions::HarvestGoal(AIBotSkills.SkillLevel) : 300.0f;
+    if (IsFighting(Now) || (!bHarvestToUnstick && (bPause || static_cast<float>(Total) >= Wanted)))
     {
         if (Target)
         {
@@ -12837,7 +12900,8 @@ bool FCoreAthenaBotController::Harvest(float Now)
             FVector Hit;
             UObject* HitActor = nullptr;
             UObject* HitComponent = nullptr;
-            if (!UKismetSystemLibrary::LineTraceSingle(Pawn, Start, Start + Direction * 1500.0f, 0, false, true, Hit, HitActor, HitComponent))
+            const float Radius = bChapterOne ? 550.0f : 1500.0f;
+            if (!UKismetSystemLibrary::LineTraceSingle(Pawn, Start, Start + Direction * Radius, 0, false, true, Hit, HitActor, HitComponent))
             {
                 continue;
             }
@@ -12879,6 +12943,13 @@ bool FCoreAthenaBotController::Harvest(float Now)
     if (Now < NextHarvestSwing)
     {
         return true;
+    }
+    // The chosen hit point may now be across a floor or behind a newly placed wall.
+    if (bChapterOne && ((!bHarvestToUnstick && (HarvestPoint - Location).Size() > 230.0f) || !HasClearShot(Pawn, Location, HarvestPoint, Target)
+        || (!bHarvestToUnstick && HasStairsAhead(Pawn, Location, Direction2D(Location, HarvestPoint)))))
+    {
+        StopHarvesting();
+        return false;
     }
     // At the pickaxe's own rate, as a player holding fire swings (CoreV2 #766: a fixed 0.9 s left a pause after each
     // one-section swing).
@@ -12941,14 +13012,15 @@ bool FCoreAthenaBotController::HarvestOnTheWay(float Now)
     {
         return Harvest(Now);
     }
-    // How much is enough grows with the skill (Core's): ten pieces for the weakest, thirty for the best.
-    const float Wanted = FMath::Lerp(100.0f, 300.0f, FMath::Clamp(AIBotSkills.SkillLevel / 3000.0f, 0.0f, 1.0f));
+    // Keep the on-the-way budget in sync with the regular harvest goal.
+    const float Wanted = Manager->UseChapterOneDecisions() ? FCoreChapterOneBotDecisions::HarvestGoal(AIBotSkills.SkillLevel)
+        : FMath::Lerp(100.0f, 300.0f, FMath::Clamp(AIBotSkills.SkillLevel / 3000.0f, 0.0f, 1.0f));
     if (Now < NextHarvestTime || Now < DetourUntil || static_cast<float>(Materials[0] + Materials[1] + Materials[2]) >= Wanted || bHeadingForSafeZone || CurrentTarget.Get()
         || CurrentAlertLevel != ECoreAlertLevel::Unaware || Now - LastHurtTime < 8.0f || !HasUsableWeapon())
     {
         return false;
     }
-    // A bot on a player's team keeps up with them (StayWithTeam calls it back past 25 m).
+    // A bot on a player's team keeps up with them.
     FVector LeashAround;
     float LeashRadius = 0.0f;
     if (GetSquadLeash(LeashAround, LeashRadius) && Dist2D(LastKnownPosition, LeashAround) > 2000.0f)
@@ -13670,7 +13742,7 @@ bool FCoreAthenaBotController::ReviveTeammate(float Now)
                 return false;
             }
         }
-        MoveTowards(DownedLocation, Now, 120.0f, Manager->UseChapterOneDecisions());
+        MoveTowards(DownedLocation, Now, 120.0f, EMovePurpose::Teammate);
         return true;
     }
     ReviveApproach = {};
@@ -13985,7 +14057,7 @@ bool FCoreAthenaBotController::StayWithTeam(float Now, bool bPlayerOnly)
     }
     if (bFollowPlayer)
     {
-        MoveTowards(TeammateLocation, Now, 550.0f, true);
+        MoveTowards(TeammateLocation, Now, 550.0f, EMovePurpose::Teammate);
         return true;
     }
     // Once on its way back, it goes all the way (it stopped at 25 m, wandered off and came back).
@@ -14516,7 +14588,8 @@ void FCoreAthenaBotController::TryToUnstuck(float Now)
     const bool bBusy = HarvestTarget.Get() || BuildQueue.Descriptors.Num() > 0;
     if (bMoving && !bBusy && !IsFighting(Now))
     {
-        if (ConfineSince < 0.0f || Dist2D(Location, ConfineAnchor) > 250.0f)
+        if (ConfineSince < 0.0f || Dist2D(Location, ConfineAnchor) > 250.0f
+            || (Manager->UseChapterOneDecisions() && FMath::Abs(Location.Z - ConfineAnchor.Z) > 140.0f))
         {
             ConfineAnchor = Location;
             ConfineSince = Now;
@@ -14545,7 +14618,8 @@ void FCoreAthenaBotController::TryToUnstuck(float Now)
     {
         ConfineSince = -1.0f;
     }
-    if (bMoving && Dist2D(Location, LastStuckCheckLocation) < 60.0f)
+    if (bMoving && Dist2D(Location, LastStuckCheckLocation) < 60.0f
+        && (!Manager->UseChapterOneDecisions() || FMath::Abs(Location.Z - LastStuckCheckLocation.Z) < 60.0f))
     {
         ++StuckChecks;
         if (!Pawn->bIsDBNO)
@@ -14555,7 +14629,8 @@ void FCoreAthenaBotController::TryToUnstuck(float Now)
         }
         // Something it can break is in the way (the pickaxe, as a stuck player does), or a slope it can build up. Looked
         // for before the path is let go: StopMoving below drops the move goal the look needs (it found nothing on a path).
-        if (StuckChecks == 2 && FreeItself(Now, L"stuck"))
+        const int32_t BreakAttempt = Manager->UseChapterOneDecisions() && !bHeadingForSafeZone ? 3 : 2;
+        if (StuckChecks == BreakAttempt && FreeItself(Now, L"stuck"))
         {
             NoteAttempt(L"stuck");
             StuckChecks = 0;

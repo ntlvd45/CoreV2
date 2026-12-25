@@ -807,7 +807,13 @@ private:
     static bool EstimateIfSafeToReachLocationBatch(const SafeLocationCheckInputData& Data, const FVector& Destination);
     // 21.40's _Movement (TryToUnstuck) and a wander inside the safe zone.
     void Wander(float Now);
-    void MoveTowards(const FVector& Destination, float Now, float AcceptanceRadius = 100.0f, bool bInteraction = false);
+    enum class EMovePurpose : uint8_t
+    {
+        Travel,
+        Loot,
+        Teammate
+    };
+    void MoveTowards(const FVector& Destination, float Now, float AcceptanceRadius = 100.0f, EMovePurpose Purpose = EMovePurpose::Travel);
     void StopMoving();
     void TryToUnstuck(float Now);
     // 21.40's: whether nothing keeps the bot from being teleported out of where it is stuck.
@@ -1477,6 +1483,7 @@ private:
     FVector DropTarget;
     FVector MoveGoal;
     bool bHasMoveGoal = false;
+    bool bApproachingLoot = false;
     TWeakObjectPtr<AFortPickup> LootTarget;
     // The pickup LootHealing or EscapeArmedEnemy sent it for: Loot keeps to it.
     TWeakObjectPtr<AFortPickup> KeptLootTarget;
