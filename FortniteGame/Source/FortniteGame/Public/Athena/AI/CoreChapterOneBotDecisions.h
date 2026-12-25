@@ -255,6 +255,18 @@ struct FCoreChapterOneReviveApproach
     float LastProgress = -1.0f;
     float LastStep = -1.0f;
 
+    static constexpr bool Interrupt(bool bInProgress, bool bRecentlyHit, bool bVisibleStandingEnemy, bool bEnemyNear)
+    {
+        // Wait for a clear opening. Once hands are on the revive, a distant sighting
+        // alone should not throw away the interaction and its elapsed time.
+        return bRecentlyHit || (bVisibleStandingEnemy && (!bInProgress || bEnemyNear));
+    }
+
+    static constexpr bool PreferRescue(bool bEnabled, float AllyDistance, float EngageRange)
+    {
+        return bEnabled && AllyDistance < EngageRange;
+    }
+
     static constexpr float Cost(float Horizontal, float HeightDelta)
     {
         const float Height = HeightDelta < 0.0f ? -HeightDelta : HeightDelta;

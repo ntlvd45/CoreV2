@@ -3975,7 +3975,8 @@ void FCoreAthenaBotController::Tick(float Now, float DeltaSeconds)
     }
     // A revive under way stops first if an enemy turned up (ReviveTeammate lets go of it then), so the bot fights with its
     // weapons in hand. Mid-revive its hands are on the interaction: no reload, no weapon change (CoreV2 #287).
-    if (IsReviving() && (IsUnderThreat(Now) || (!ReviveTarget && !RevivePlayer.Get())))
+    const bool bInterruptRevive = IsReviving() && (Manager->UseChapterOneDecisions() ? IsReviveThreat(Now) : IsUnderThreat(Now));
+    if (IsReviving() && (bInterruptRevive || (!ReviveTarget && !RevivePlayer.Get())))
     {
         ReviveTeammate(Now);
         if (IsReviving())
@@ -4010,7 +4011,7 @@ void FCoreAthenaBotController::Tick(float Now, float DeltaSeconds)
         HideEndTime = 0.0f;
     }
     // Mid-revive, the bot keeps at it unless an enemy is close or shooting at it.
-    if (ReviveDoneAt > 0.0f && (ReviveTarget || RevivePlayer.Get()) && !IsUnderThreat(Now) && ReviveTeammate(Now))
+    if (ReviveDoneAt > 0.0f && (ReviveTarget || RevivePlayer.Get()) && !bInterruptRevive && ReviveTeammate(Now))
     {
         StopFiring();
         SetTargeting(false);
@@ -4612,19 +4613,35 @@ void FCoreAthenaBotController::UpdateCurrentTarget(float Now)
     // A teammate down: the enemies around are dealt with before the revive, other bots included, whatever the engage roll
     // (CoreV2 #373: bots let enemy bots be and walked over to revive in front of them).
     bool bTeammateDown = false;
+    bool bRescueNearby = false;
     TArray<FCoreAthenaBotController*> SquadBots;
     TArray<AFortPlayerPawnAthena*> SquadPlayers;
     if (Manager->GetTeamSize() > 1 && State != ECoreAthenaBotState::Warmup)
     {
         SquadBots = Manager->TeammatesOf(this);
         SquadPlayers = Manager->PlayerTeammatesOf(this);
+        // An ally revived by another player can be knocked again on the same pawn.
+        // Allow a new cover attempt after recovery, never a new roll every frame.
+        if (AFortPlayerPawnAthena* Boxed = ReviveBoxPawn.Get(); Manager->UseChapterOneDecisions() && Boxed && !Boxed->bIsDBNO)
+        {
+            ReviveBoxPawn = nullptr;
+        }
+        const auto CheckAlly = [&](AFortPlayerPawnAthena* Ally)
+        {
+            if (Ally && Ally->bIsDBNO)
+            {
+                bTeammateDown = true;
+                bRescueNearby = bRescueNearby || (!Ally->bIsDying && FCoreChapterOneReviveApproach::PreferRescue(
+                    Manager->UseChapterOneDecisions(), (LocationOf(Ally) - Location).Size(), ReviveEngageRange));
+            }
+        };
         for (FCoreAthenaBotController* Teammate : SquadBots)
         {
-            bTeammateDown = bTeammateDown || (Teammate->IsDBNO() && Teammate->GetPawn());
+            CheckAlly(Teammate->GetPawn());
         }
         for (AFortPlayerPawnAthena* Player : SquadPlayers)
         {
-            bTeammateDown = bTeammateDown || (Player && Player->bIsDBNO);
+            CheckAlly(Player);
         }
     }
     for (const TWeakObjectPtr<AFortPawn>& Weak : Manager->GetEnemyPawns())
@@ -4668,6 +4685,11 @@ void FCoreAthenaBotController::UpdateCurrentTarget(float Now)
         // A downed enemy is finished once nobody standing is closer (sorted 20 m farther). The enemy it is fighting
         // stays its target unless another is much closer (it turned from one to the other and back).
         const bool bDowned = Other->bIsDBNO;
+        // Leave the limited line-of-sight checks for enemies who can stop a nearby rescue.
+        if (bRescueNearby && bDowned)
+        {
+            continue;
+        }
         bHasStandingCandidate = bHasStandingCandidate || !bDowned;
         float Sorted = Distance + (bDowned ? 2000.0f : 0.0f) + (OtherBot ? 1500.0f : 0.0f);
         Sorted *= Other == Previous ? 0.7f : 1.0f;
@@ -4785,6 +4807,12 @@ void FCoreAthenaBotController::UpdateCurrentTarget(float Now)
         }
     }
 
+    // Damage, memory and sound can still nominate a fallen enemy outside the sight shortlist.
+    if (bRescueNearby && NewTarget && NewTarget->bIsDBNO)
+    {
+        NewTarget = nullptr;
+        bInSight = false;
+    }
     if (NewTarget != CurrentTarget.Get())
     {
         CurrentTarget = NewTarget;
@@ -5454,6 +5482,21 @@ bool FCoreAthenaBotController::IsUnderThreat(float Now) const
     AFortPawn* Target = CurrentTarget.Get();
     AFortPlayerPawnAthena* Pawn = GetPawn();
     return Now - LastHurtTime < 2.0f || (Target && Pawn && bHasVisualLineOfSightOnTarget && (LocationOf(Target) - LocationOf(Pawn)).Size() < 2000.0f);
+}
+
+bool FCoreAthenaBotController::IsReviveThreat(float Now) const
+{
+    AFortPawn* Enemy = CurrentTarget.Get();
+    const bool bStandingInSight = Enemy && bHasVisualLineOfSightOnTarget && !Enemy->bIsDying && !Enemy->bIsDBNO;
+    bool bNear = false;
+    if (bStandingInSight && IsReviving())
+    {
+        const FVector Threat = LocationOf(Enemy);
+        AFortPlayerPawnAthena* Downed = GetReviveTargetPawn();
+        bNear = (Threat - LastKnownPosition).Size() < ReviveEngageRange
+            || (Downed && (Threat - LocationOf(Downed)).Size() < ReviveEngageRange);
+    }
+    return FCoreChapterOneReviveApproach::Interrupt(IsReviving(), Now - LastHurtTime < 2.0f, bStandingInSight, bNear);
 }
 
 bool FCoreAthenaBotController::IsInCombat(float Now) const
@@ -12828,8 +12871,9 @@ bool FCoreAthenaBotController::ReviveTeammate(float Now)
     };
     const auto TargetPawn = [&]() { return Target ? Target->GetPawn() : PlayerTarget; };
     const auto TargetName = [&]() { return Target ? Target->GetBotName() : PlayerTarget ? NameOf(PlayerTarget) : FString(); };
-    const bool bThreat = IsUnderThreat(Now) || (CurrentTarget.Get() && bHasVisualLineOfSightOnTarget)
-        || ((InStorm(Pawn) || InStorm(TargetPawn())) && !(PlayerTarget && CanReviveInStorm(PlayerTarget, Now)));
+    // Use the same combat decision as Tick. Storm survival remains a separate requirement.
+    const bool bCombatThreat = Manager->UseChapterOneDecisions() ? IsReviveThreat(Now) : IsUnderThreat(Now) || HasTargetInSight();
+    const bool bThreat = bCombatThreat || ((InStorm(Pawn) || InStorm(TargetPawn())) && !(PlayerTarget && CanReviveInStorm(PlayerTarget, Now)));
     const bool bTargetValid = (Target ? Target->IsAlive() && Target->IsDBNO() && Target->GetPawn()
         : PlayerTarget && PlayerTarget->bIsDBNO && !PlayerTarget->bIsDying && !PlayerTarget->IsPendingKill()) && (IsReviving() || !IsBeingRevivedByOther(TargetPawn(), Now));
     if (!bTargetValid || bThreat)
@@ -13002,6 +13046,10 @@ bool FCoreAthenaBotController::ReviveTeammate(float Now)
     if (Target)
     {
         Target->OnRevived();
+    }
+    if (Manager->UseChapterOneDecisions())
+    {
+        ReviveBoxPawn = nullptr;
     }
     ++Revives;
     UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: %s revived %s (%s), %.0f health"), *BotName, *TargetName(), bNative ? L"the game's ReviveFromDBNO" : L"Core's, the game's refused", Downed->GetHealth());

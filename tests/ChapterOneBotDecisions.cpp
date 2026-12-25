@@ -171,7 +171,18 @@ int main()
     assert(!Approach::YieldTo(1200, 1300, true, 1, 2));
     assert(Approach::YieldTo(1300, 1200, true, 2, 1));
     assert(!Approach::YieldTo(120, 330, false, 2, 1));
-    std::puts("Revive: floor access, approach expiry, handover and stable tie breaking passed.");
+    // Only continue a safe interaction. A hit always matters, even with no visible attacker.
+    static_assert(Approach::Interrupt(false, true, false, false));
+    static_assert(Approach::Interrupt(true, true, false, false));
+    static_assert(Approach::Interrupt(false, false, true, false));
+    static_assert(Approach::Interrupt(true, false, true, true));
+    static_assert(!Approach::Interrupt(true, false, true, false));
+    static_assert(!Approach::Interrupt(true, false, false, true));
+    static_assert(!Approach::Interrupt(false, false, false, true));
+    static_assert(Approach::PreferRescue(true, 4500, 5000));
+    static_assert(!Approach::PreferRescue(true, 5500, 5000));
+    static_assert(!Approach::PreferRescue(false, 100, 5000));
+    std::puts("Revive: floor access, handover, combat priority and interruptions passed.");
 
     // Only close-range weapons with a ready, healthy shooter can use the shorter preferred range.
     static_assert(Rules::PushRange(2000, 3000, 100, true, true) == 1600);

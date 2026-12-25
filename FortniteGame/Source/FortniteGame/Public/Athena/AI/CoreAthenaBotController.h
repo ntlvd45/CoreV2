@@ -895,6 +895,7 @@ private:
     bool ShouldBreakOffHeal();
     // An enemy close by in sight (20 m), or hurt in the last 2 s: what stops a revive.
     bool IsUnderThreat(float Now) const;
+    bool IsReviveThreat(float Now) const;
     // 21.40's UFortAthenaAIBotEvaluator_Heal: out of combat, a bandage, medkit, shield potion or Chug Jug the bot
     // carries, held for the item's use time. True while the bot is using one.
     bool Heal(float Now);
