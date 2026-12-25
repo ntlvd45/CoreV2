@@ -766,6 +766,7 @@ private:
     bool RangeAttack(float Now);
     bool CanStepTo(const FVector& From, const FVector& To, float Now) const;
     bool SeekCombatCover(float Now, AFortPawn* Enemy, const FVector& Here, const FVector& Threat);
+    bool ShouldCoverAdvance(float Now, AFortPawn* Enemy, const TArray<FCoreAthenaBotController*>& SquadBots) const;
     void PlanFlank(float Now, AFortPawn* Enemy, const TArray<FCoreAthenaBotController*>& SquadBots, const TArray<AFortPlayerPawnAthena*>& SquadPlayers);
     bool MoveToFlank(float Now, AFortPawn* Enemy, const FVector& Here);
     // 21.40's UFortAthenaAIBotEvaluator_EvasiveManeuvers' overlays, run by RangeAttack while the bot fights a threat in
@@ -1212,6 +1213,9 @@ private:
     float StrafeSign = 1.0f;
     float NextStrafeChange = 0.0f;
     // The squad reservation outlives the short move so two bots don't rotate in succession.
+    TWeakObjectPtr<AFortPawn> AdvanceTarget;
+    float LastAdvanceTime = -100.0f;
+    float SupportUntil = 0.0f;
     TWeakObjectPtr<AFortPawn> FlankTarget;
     FVector FlankGoal;
     float FlankUntil = 0.0f;

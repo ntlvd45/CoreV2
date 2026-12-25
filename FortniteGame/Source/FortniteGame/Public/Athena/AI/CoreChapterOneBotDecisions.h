@@ -56,6 +56,13 @@ struct FCoreChapterOneSquad
         return Separation <= 3500.0f && SinceShot >= 0.0f && SinceShot <= 1.5f;
     }
 
+    static constexpr bool CoverAdvance(bool bFlanking, float SinceAdvance, bool bMoving, int32_t MyIndex, int32_t OtherIndex)
+    {
+        // A flank needs a fixed angle of fire. For two simultaneous pushes the lower
+        // index keeps moving, so both shooters cannot wait for one another.
+        return bFlanking || (SinceAdvance >= 0.0f && SinceAdvance <= 0.6f && (!bMoving || OtherIndex < MyIndex));
+    }
+
     static constexpr float FocusDistance(float SortedDistance, float Skill)
     {
         // A shared target wins close calls, never pulling a bot off a point-blank threat.

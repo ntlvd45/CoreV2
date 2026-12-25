@@ -41,6 +41,18 @@ static void TestSquadSupport()
     static_assert(Squad::FreshReport(10, 10.1f));
     static_assert(!Squad::FreshReport(10, 12));
     static_assert(!Squad::FreshReport(10, 9));
+    static_assert(Squad::CoverAdvance(true, 10, true, 1, 2));
+    static_assert(Squad::CoverAdvance(false, 0.5f, false, 1, 2));
+    static_assert(!Squad::CoverAdvance(false, 0.7f, false, 1, 2));
+    static_assert(!Squad::CoverAdvance(false, -1, false, 1, 2));
+    for (int32_t Shooter = 0; Shooter < 4; ++Shooter)
+    {
+        for (int32_t Runner = Shooter + 1; Runner < 4; ++Runner)
+        {
+            assert(!Squad::CoverAdvance(false, 0.1f, true, Shooter, Runner));
+            assert(Squad::CoverAdvance(false, 0.1f, true, Runner, Shooter));
+        }
+    }
     static_assert(Squad::Supporting(800, 0.7f));
     static_assert(!Squad::Supporting(4000, 0.1f));
     static_assert(!Squad::Supporting(600, 1.6f));

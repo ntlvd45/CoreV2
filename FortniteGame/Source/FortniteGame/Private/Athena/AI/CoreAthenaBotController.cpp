@@ -4932,10 +4932,20 @@ void FCoreAthenaBotController::UpdateCurrentTarget(float Now)
         StopMoving();
     }
     const bool bWasFlanking = FlankUntil > 0.0f;
+    SupportUntil = 0.0f;
     if (bRememberSight && bInSight && !bTeammateDown && Now >= CoverMoveUntil && State == ECoreAthenaBotState::Landed
         && (SquadBots.Num() > 0 || SquadPlayers.Num() > 0))
     {
-        PlanFlank(Now, NewTarget, SquadBots, SquadPlayers);
+        if (Now >= FlankUntil && ShouldCoverAdvance(Now, NewTarget, SquadBots))
+        {
+            // Refresh on the existing perception tick only. No squad scan in RangeAttack.
+            SupportUntil = Now + 0.6f;
+            FlankUntil = 0.0f;
+        }
+        else
+        {
+            PlanFlank(Now, NewTarget, SquadBots, SquadPlayers);
+        }
     }
     else
     {
@@ -6849,6 +6859,41 @@ void FCoreAthenaBotController::CheckWeaponFireResult(float Now)
         bWorks ? L"works, the game fires it" : L"spent no ammo, Core fires it", WeaponFireAmmoBefore, AmmoNow, *NameOf(static_cast<UObject*>(Weapon->ActiveAbility)));
 }
 
+bool FCoreAthenaBotController::ShouldCoverAdvance(float Now, AFortPawn* Enemy, const TArray<FCoreAthenaBotController*>& SquadBots) const
+{
+#if WITH_SERVER_CODE
+    if (!Enemy || Enemy->bIsDBNO || bHeadingForSafeZone || HealingItem || IsReviving() || ReloadIndex >= 0
+        || bPickaxeEquipped || EquippedIndex < 0 || EquippedIndex >= WeaponList.Num())
+    {
+        return false;
+    }
+    const FCoreAthenaBotWeapon& Gun = WeaponList[EquippedIndex];
+    const float Distance = (LastSeenTargetLocation - LastKnownPosition).Size();
+    if (Gun.LoadedAmmo <= 0 || Distance <= 1200.0f || Distance > Gun.MaxAttackRange
+        || Distance > FMath::Max(Gun.IdealAttackRange, Gun.TargetingIdealAttackRange) * 1.25f)
+    {
+        return false;
+    }
+    const bool bMoving = AdvanceTarget.Get() == Enemy && Now - LastAdvanceTime <= 0.6f;
+    for (const FCoreAthenaBotController* Mate : SquadBots)
+    {
+        if (Mate->GetCurrentTarget() != Enemy || !Mate->HasTargetInSight() || Mate->IsDBNO() || Mate->IsReviving()
+            || Mate->HealingItem || Mate->ReloadIndex >= 0 || Mate->bHeadingForSafeZone
+            || (LastKnownPosition - Mate->LastKnownPosition).Size() > 3500.0f)
+        {
+            continue;
+        }
+        const bool bFlanking = Mate->FlankTarget.Get() == Enemy && Now < Mate->FlankUntil;
+        const float SinceAdvance = Mate->AdvanceTarget.Get() == Enemy ? Now - Mate->LastAdvanceTime : -1.0f;
+        if (FCoreChapterOneSquad::CoverAdvance(bFlanking, SinceAdvance, bMoving, BotIndex, Mate->BotIndex))
+        {
+            return true;
+        }
+    }
+#endif
+    return false;
+}
+
 // A short change of angle is useful only on this floor. Sample the ground between the
 // two ends as well: a roof across an alley can be at exactly the same height.
 bool FCoreAthenaBotController::CanStepTo(const FVector& From, const FVector& To, float Now) const
@@ -7371,6 +7416,10 @@ bool FCoreAthenaBotController::RangeAttack(float Now)
     const float Distance2D = Dist2D(Location, TargetLocation);
     const float StandOff = Above > 250.0f ? FMath::Min(Above, (Equipped ? Equipped->MaxAttackRange : IdealAttackRange) * 0.8f) : 0.0f;
     const bool bBackOff = Distance < 600.0f || Distance2D < StandOff * 0.8f;
+    // Keep strafing and shooting while the partner advances. Never hold outside
+    // the equipped weapon's range or at the expense of an urgent defensive move.
+    const bool bSupport = Now < SupportUntil && Manager->UseChapterOneDecisions() && bHasVisualLineOfSightOnTarget && !Target->bIsDBNO && !bHeadingForSafeZone
+        && Equipped && Equipped->LoadedAmmo > 0 && !bOutOfReach && !bBackOff && ReloadIndex < 0 && Distance2D > 1200.0f;
     if (bRunningIn)
     {
         if (!bArmed && !bPickaxeEquipped)
@@ -7404,14 +7453,19 @@ bool FCoreAthenaBotController::RangeAttack(float Now)
     {
         // Keep aiming and firing while the squadmate holds the original angle.
     }
-    else if (OffensiveBuilding(Now, Target, Distance > IdealAttackRange))
+    else if (!bSupport && OffensiveBuilding(Now, Target, Distance > IdealAttackRange))
     {
         // The build goes up from the next frame (TickBuildingQueue).
         StopFiring();
         return true;
     }
-    else if (Distance > IdealAttackRange && Distance2D > StandOff)
+    else if (!bSupport && Distance > IdealAttackRange && Distance2D > StandOff)
     {
+        if (Manager->UseChapterOneDecisions() && bHasVisualLineOfSightOnTarget && !Target->bIsDBNO && !bHeadingForSafeZone)
+        {
+            AdvanceTarget = Target;
+            LastAdvanceTime = Now;
+        }
         // 12.30's evaluator (sub_FFFF80091FDCE120) only sets MoveToDestination while the target is past IdealAttackRange,
         // and BT_Phoebe_MoveToRange's "Range Move To" walks to the target with AcceptableRadius 50 until its decorator
         // aborts it, so the bot stops at the range's edge (the else branch here). RangeReachHysteresisRatio (21.40) is a
