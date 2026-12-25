@@ -548,10 +548,16 @@ struct FCoreChapterOneReviveApproach
         return bEnabled && AllyDistance < EngageRange;
     }
 
-    static constexpr float Cost(float Horizontal, float HeightDelta)
+    static constexpr float Cost(float Horizontal, float HeightDelta, bool bBlocked = false)
     {
         const float Height = HeightDelta < 0.0f ? -HeightDelta : HeightDelta;
-        return Horizontal + (Height > 200.0f ? Height : 0.0f);
+        // A helper on the other side of a wall still needs to find a way around it.
+        return Horizontal + (Height > 200.0f ? Height : 0.0f) + (bBlocked ? 500.0f : 0.0f);
+    }
+
+    static constexpr bool GiveWayAtWall(bool bBlocked, float NoProgress)
+    {
+        return bBlocked && NoProgress >= 3.0f;
     }
 
     void Observe(float Now, float Distance)

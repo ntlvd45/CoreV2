@@ -407,6 +407,11 @@ int main()
     std::puts("Skill mix: 0-100 bots, 32 seeds, 10 panel levels and changed lobby passed.");
 
     using Approach = FCoreChapterOneReviveApproach;
+    static_assert(Approach::YieldTo(Approach::Cost(60, 0, true), Approach::Cost(165, 0), true, 0, 1));
+    static_assert(!Approach::YieldTo(Approach::Cost(165, 0), Approach::Cost(60, 0, true), false, 1, 0));
+    static_assert(Approach::GiveWayAtWall(true, 3.0f));
+    static_assert(!Approach::GiveWayAtWall(true, 2.9f));
+    static_assert(!Approach::GiveWayAtWall(false, 10.0f));
     static_assert(Approach::Cost(0, 1000) > Approach::Cost(500, 20));
     static_assert(Approach::Cost(90, -1000) == Approach::Cost(90, 1000));
     static_assert(Approach::Cost(125, 200) == 125);

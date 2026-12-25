@@ -13477,6 +13477,15 @@ AFortPlayerPawnAthena* FCoreAthenaBotController::GetReviveTargetPawn() const
     return ReviveTarget ? ReviveTarget->GetPawn() : RevivePlayer.Get();
 }
 
+#if WITH_SERVER_CODE
+// Only trace in interaction range. Use the same access test for choosing the helper
+// and for holding the revive, including walls added after the interaction began.
+static bool ReviveBlocked(AFortPlayerPawnAthena* Helper, const FVector& From, const FVector& To)
+{
+    return Dist2D(From, To) <= 180.0f && FMath::Abs(From.Z - To.Z) <= 200.0f && IsBlocked(Helper, From, To);
+}
+#endif
+
 bool FCoreAthenaBotController::IsBeingRevivedByOther(AFortPlayerPawnAthena* Downed, float ApproachTime) const
 {
 #if WITH_SERVER_CODE
@@ -13504,12 +13513,13 @@ bool FCoreAthenaBotController::IsBeingRevivedByOther(AFortPlayerPawnAthena* Down
             continue;
         }
         const FVector Destination = LocationOf(Downed);
-        const auto Cost = [&](const FVector& From)
+        const auto Cost = [&](AFortPlayerPawnAthena* Helper)
         {
-            return FCoreChapterOneReviveApproach::Cost(Dist2D(From, Destination), From.Z - Destination.Z);
+            const FVector From = LocationOf(Helper);
+            return FCoreChapterOneReviveApproach::Cost(Dist2D(From, Destination), From.Z - Destination.Z, ReviveBlocked(Helper, From, Destination));
         };
         const bool bPursuing = ReviveApproach.Active(ApproachTime) && GetReviveTargetPawn() == Downed;
-        if (FCoreChapterOneReviveApproach::YieldTo(Cost(LocationOf(Pawn)), Cost(LocationOf(OtherPawn)), bPursuing, BotIndex, Teammate->GetBotIndex()))
+        if (FCoreChapterOneReviveApproach::YieldTo(Cost(Pawn), Cost(OtherPawn), bPursuing, BotIndex, Teammate->GetBotIndex()))
         {
             return true;
         }
@@ -13702,15 +13712,20 @@ bool FCoreAthenaBotController::ReviveTeammate(float Now)
         const float BleedPerSecond = FMath::Max(GetDBNOValues().BleedDamage, 0.01f) / GetDBNOValues().BleedTick;
         const auto DistanceTo = [&](AFortPlayerPawnAthena* Downed)
         {
-            if (!Downed || !Downed->bIsDBNO || InStorm(Downed)
-                || (Manager->UseChapterOneDecisions() && Now < RetryReviveAt && BlockedRevivePawn.Get() == Downed
-                    && FCoreChapterOneBotDecisions::NeedsFloorChange(true, LocationOf(Downed).Z - Location.Z)))
+            if (!Downed || !Downed->bIsDBNO || InStorm(Downed))
             {
                 return 1e9f;
             }
             const FVector Destination = LocationOf(Downed);
             const float Horizontal = Dist2D(Destination, Location);
-            const float Distance = Manager->UseChapterOneDecisions() ? FCoreChapterOneReviveApproach::Cost(Horizontal, Destination.Z - Location.Z) : Horizontal;
+            const bool bChapterOne = Manager->UseChapterOneDecisions();
+            const bool bBlocked = bChapterOne && ReviveBlocked(Pawn, Location, Destination);
+            if (bChapterOne && Now < RetryReviveAt && BlockedRevivePawn.Get() == Downed
+                && (bBlocked || FCoreChapterOneBotDecisions::NeedsFloorChange(true, Destination.Z - Location.Z)))
+            {
+                return 1e9f;
+            }
+            const float Distance = bChapterOne ? FCoreChapterOneReviveApproach::Cost(Horizontal, Destination.Z - Location.Z, bBlocked) : Horizontal;
             const bool bInTime = Distance < 6000.0f || Distance / 500.0f < Downed->GetHealth() / BleedPerSecond;
             return bInTime && IsOkToReachLocation(Destination, Now) && !IsBeingRevivedByOther(Downed, Now) ? Distance : 1e9f;
         };
@@ -13750,7 +13765,8 @@ bool FCoreAthenaBotController::ReviveTeammate(float Now)
     // The interaction's reach counts height too: a teammate downed 60 m below at the foot of a drop (10.40's Pressure
     // Plant pit, CoreV2 #815) was within 180 uu across of the bots on the catwalk above it, and they revived it from
     // there. Half a building level of height still covers a slope or a step.
-    if (Dist2D(DownedLocation, Location) > 180.0f || FMath::Abs(DownedLocation.Z - Location.Z) > 200.0f)
+    const bool bBlocked = Manager->UseChapterOneDecisions() && ReviveBlocked(Pawn, Location, DownedLocation);
+    if (bBlocked || Dist2D(DownedLocation, Location) > 180.0f || FMath::Abs(DownedLocation.Z - Location.Z) > 200.0f)
     {
         // Out of the interaction's reach (the downed pawn crawled off, or the bot was pushed): it starts over there.
         if (ReviveDoneAt > 0.0f)
@@ -13763,7 +13779,8 @@ bool FCoreAthenaBotController::ReviveTeammate(float Now)
             const float Horizontal = Dist2D(DownedLocation, Location);
             const float Height = DownedLocation.Z - Location.Z;
             ReviveApproach.Observe(Now, FCoreChapterOneReviveApproach::Cost(Horizontal, Height));
-            if (FCoreChapterOneBotDecisions::StalledBelowAlly(Horizontal, Height, Now - ReviveApproach.LastProgress))
+            if (FCoreChapterOneBotDecisions::StalledBelowAlly(Horizontal, Height, Now - ReviveApproach.LastProgress)
+                || FCoreChapterOneReviveApproach::GiveWayAtWall(bBlocked, Now - ReviveApproach.LastProgress))
             {
                 // Relinquish this approach only. A different helper may have access from above.
                 BlockedRevivePawn = Downed;
@@ -13775,7 +13792,7 @@ bool FCoreAthenaBotController::ReviveTeammate(float Now)
                 return false;
             }
         }
-        MoveTowards(DownedLocation, Now, 120.0f, EMovePurpose::Teammate);
+        MoveTowards(DownedLocation, Now, bBlocked ? 30.0f : 120.0f, EMovePurpose::Teammate);
         return true;
     }
     ReviveApproach = {};
