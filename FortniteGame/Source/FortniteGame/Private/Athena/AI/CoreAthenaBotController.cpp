@@ -12,6 +12,7 @@
 #include "Abilities/GameplayAbility.h"
 #include "Athena/AI/AthenaNavSystem.h"
 #include "Athena/AI/CoreAthenaBotManager.h"
+#include "Athena/AI/CoreChapterOneBotDecisions.h"
 #include "Athena/AI/FortAthenaAIBotController.h"
 #include "AbilitySystemBlueprintLibrary.h"
 #include "Building/BuildingContainer.h"
@@ -7330,7 +7331,8 @@ bool FCoreAthenaBotController::Loot(float Now, float MaxDistance)
     {
         NextLootSearch = Now + 1.0f;
         const double SearchStarted = FPlatformTime::Seconds();
-        float Best = 7000.0f;
+        const bool bRankFloors = Manager->UseChapterOneDecisions();
+        float BestCost = 1e9f;
         AFortPickup* Nearest = nullptr;
         // 21.40's EvaluateNearestLoot (0x1535aaca0) asks the same of each candidate.
         SafeLocationCheckInputData SafeLocation;
@@ -7342,7 +7344,12 @@ bool FCoreAthenaBotController::Loot(float Now, float MaxDistance)
         {
             // The list is the whole map's: by its distance first, before IsTakenByTeammate walks the match's bots for it.
             const float Distance = (Entry.Location - Location).Size();
-            if (Distance >= Best || FMath::Abs(Entry.Location.Z - Location.Z) >= 800.0f)
+            if (Distance >= 7000.0f || Distance >= BestCost || FMath::Abs(Entry.Location.Z - Location.Z) >= 800.0f)
+            {
+                continue;
+            }
+            const float Cost = bRankFloors ? FCoreChapterOneBotDecisions::LootCost(Distance, Entry.Location.Z - Location.Z) : Distance;
+            if (Cost >= BestCost)
             {
                 continue;
             }
@@ -7355,12 +7362,14 @@ bool FCoreAthenaBotController::Loot(float Now, float MaxDistance)
             if (!Manager->IsBehindBarrier(Location, Entry.Location) && WantsPickup(PickupEntry, Entry.bWeapon, Entry.bConsumable)
                 && EstimateIfSafeToReachLocationBatch(SafeLocation, Entry.Location))
             {
-                Best = Distance;
+                BestCost = Cost;
                 Nearest = Pickup;
             }
         }
         Manager->AddLootSearchTime(FPlatformTime::Seconds() - SearchStarted);
-        if (Nearest != Target && (!Target || !bCommitted || Best < (LocationOf(Target) - Location).Size() * 0.5f))
+        const FVector Delta = Target ? LocationOf(Target) - Location : FVector();
+        const float TargetCost = bRankFloors ? FCoreChapterOneBotDecisions::LootCost(Delta.Size(), Delta.Z) : Delta.Size();
+        if (Nearest != Target && (!Target || !bCommitted || BestCost < TargetCost * 0.5f))
         {
             Target = Nearest;
             LootTargetTime = Now;
@@ -9585,7 +9594,8 @@ bool FCoreAthenaBotController::SearchContainer(float Now, float MaxDistance)
     if (!Target && Now >= NextContainerSearch)
     {
         NextContainerSearch = Now + 2.0f;
-        float Best = 5000.0f;
+        const bool bRankFloors = Manager->UseChapterOneDecisions();
+        float BestCost = 1e9f;
         SafeLocationCheckInputData SafeLocation;
         PrepareSafeLocationBatchCheck(SafeLocation, Now);
         FVector LeashAround;
@@ -9595,11 +9605,13 @@ bool FCoreAthenaBotController::SearchContainer(float Now, float MaxDistance)
         {
             ABuildingContainer* Container = Entry.Container.Get();
             const float Distance = Dist2D(Entry.Location, Location) * (Entry.bChest ? 0.8f : 1.0f);
-            if (Container && (Entry.bChest || bWantsAmmo) && !IsUnreachable(Container) && !Manager->IsBehindBarrier(Location, Entry.Location) && Distance < Best && FMath::Abs(Entry.Location.Z - Location.Z) < 800.0f
+            const float Cost = bRankFloors ? FCoreChapterOneBotDecisions::LootCost(Distance, Entry.Location.Z - Location.Z) : Distance;
+            if (Container && Distance < 5000.0f && Cost < BestCost && FMath::Abs(Entry.Location.Z - Location.Z) < 800.0f
+                && (Entry.bChest || bWantsAmmo) && !IsUnreachable(Container) && !Manager->IsBehindBarrier(Location, Entry.Location)
                 && !IsTakenByTeammate(Container) && (!bLeashed || Dist2D(Entry.Location, LeashAround) <= LeashRadius)
                 && EstimateIfSafeToReachLocationBatch(SafeLocation, Entry.Location))
             {
-                Best = Distance;
+                BestCost = Cost;
                 Target = Container;
             }
         }
@@ -13336,6 +13348,20 @@ void FCoreAthenaBotController::HandleTeleport(float Now)
                 MarkUnreachable(ContainerTarget.Get());
                 LootTarget = nullptr;
                 ContainerTarget = nullptr;
+                if (Manager->UseChapterOneDecisions())
+                {
+                    // A supply drop survives the ordinary loot reset and would send us back into the trap.
+                    MarkUnreachable(SupplyDropTarget.Get());
+                    SupplyDropTarget = nullptr;
+                    SupplyDropSearchUntil = 0.0f;
+                    LastSupplyDropInteractionTime = Now - 1.0f;
+                    NextSupplyDropSearch = Now + 3.0f;
+                    KeptLootTarget = nullptr;
+                    SearchUntil = 0.0f;
+                    NextHealingLootSearch = Now;
+                    NextLootSearch = Now;
+                    NextContainerSearch = Now;
+                }
                 StopHarvesting();
                 ClearBuildingQueue();
                 ClimbBridgeLength = 0.0f;
@@ -13875,7 +13901,9 @@ bool FCoreAthenaBotController::NeedsHealInStorm(float Now, float& OutDamagePerSe
     // rather than stand still for an item.
     const float RunSpeed = FMath::Max(AIBotSkills.TraversalSpeedEstimation, 50.0f);
     const bool bHeldUp = StormGiveUpsInARow > 0 && Now - LastGiveUpTime < 60.0f;
-    return Pawn->GetHealth() <= OutDamagePerSecond * (Outside / RunSpeed + (bHeldUp ? SafeZoneSpareTime : 0.0f));
+    const float Delay = bHeldUp ? SafeZoneSpareTime : Manager->UseChapterOneDecisions()
+        ? FCoreChapterOneBotDecisions::StormDelay(StuckSeconds, UnstuckAttempts, SafeZoneSpareTime) : 0.0f;
+    return Pawn->GetHealth() <= OutDamagePerSecond * (Outside / RunSpeed + Delay);
 }
 
 bool FCoreAthenaBotController::Heal(float Now)
@@ -14255,14 +14283,21 @@ bool FCoreAthenaBotController::LootHealing(float Now)
     {
         NextHealingLootSearch = Now + 1.0f;
         const FVector Location = LocationOf(Pawn);
-        float Best = 4000.0f;
+        const bool bRankFloors = Manager->UseChapterOneDecisions();
+        float BestCost = 1e9f;
+        float Best = 0.0f;
         AFortPickup* Nearest = nullptr;
         SafeLocationCheckInputData SafeLocation;
         PrepareSafeLocationBatchCheck(SafeLocation, Now);
         for (const FCoreAthenaBotLoot& Entry : Manager->GetLoot())
         {
             const float Distance = (Entry.Location - Location).Size();
-            if (!Entry.bConsumable || Distance >= Best || FMath::Abs(Entry.Location.Z - Location.Z) > 800.0f)
+            if (!Entry.bConsumable || Distance >= 4000.0f || Distance >= BestCost || FMath::Abs(Entry.Location.Z - Location.Z) > 800.0f)
+            {
+                continue;
+            }
+            const float Cost = bRankFloors ? FCoreChapterOneBotDecisions::LootCost(Distance, Entry.Location.Z - Location.Z) : Distance;
+            if (Cost >= BestCost)
             {
                 continue;
             }
@@ -14274,6 +14309,7 @@ bool FCoreAthenaBotController::LootHealing(float Now)
             UFortItemDefinition* Definition = Pickup->PrimaryPickupItemEntry.ItemDefinition;
             if (WantsPickup(Pickup->PrimaryPickupItemEntry, false, true) && Helps(GetConsumableInfo(Definition)) && EstimateIfSafeToReachLocationBatch(SafeLocation, Entry.Location))
             {
+                BestCost = Cost;
                 Best = Distance;
                 Nearest = Pickup;
             }

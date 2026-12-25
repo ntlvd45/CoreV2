@@ -23,6 +23,9 @@
 #include "Athena/Mutators/FortAthenaMutator_Barrier.h"
 #include "Athena/Mutators/FortAthenaMutator_Payback.h"
 #include "Configuration.h"
+#include "Athena/AI/CoreChapterOneBotDecisions.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 #include "Engine/Level.h"
 #include "Engine/NetDriver.h"
 #include "Engine/World.h"
@@ -1039,6 +1042,8 @@ void FCoreAthenaBotManager::SetSettings(bool bInEnabled, const FCoreAthenaBotSet
     }
     bEnabled = bInEnabled;
     Settings = InSettings;
+    bChapterOneDecisions = bEnabled && FCoreChapterOneBotDecisions::Enabled(Packed::Changelist(), Configuration::Get().IsBattleRoyale(),
+        AFortPlayerControllerAthena::IsCreativeMatch(GetGameMode()), FParse::Param(FCommandLine::Get(), TEXT("CoreClassicBots")));
     if (bEnabled)
     {
         // The match's bots are on: their update starts, and runs until the match ends (Tick).

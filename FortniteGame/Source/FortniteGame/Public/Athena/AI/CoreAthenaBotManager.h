@@ -184,6 +184,7 @@ public:
     bool HasTakenBotNames() const { return bHasTakenBotNames; }
     void SetTakenBotNames(const TArray<FString>& Names);
     bool IsEnabled() const { return bEnabled; }
+    bool UseChapterOneDecisions() const { return bChapterOneDecisions; }
     // Whether the warmup keeps its full length (CoreV2 #256): the bots come in over it, one at a time, so the game's early
     // countdown (15 s once the match's players are all in) would leave them no room. Bots on (the backend's bots block).
     bool ShouldKeepFullWarmup() const { return bEnabled; }
@@ -553,6 +554,7 @@ private:
     void ForceNativeBots(bool bMatchPlaylist, bool bChanged);
     bool bNativeBotsSettled = false;
     bool bEnabled = false;
+    bool bChapterOneDecisions = false;
     bool bHasSettings = false;
     // The panel's last Force player AIs / Fill switch, which bEnabled doesn't keep on builds with Epic's own bots.
     bool bSettingsEnabled = false;
