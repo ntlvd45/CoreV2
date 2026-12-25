@@ -5,8 +5,47 @@
 
 using Rules = FCoreChapterOneBotDecisions;
 
+static void TestLanding()
+{
+    using Landing = FCoreChapterOneLanding;
+    static_assert(!Landing::Enabled(false, 100, 4, false));
+    static_assert(!Landing::Enabled(true, 0, 0, false));
+    static_assert(!Landing::Enabled(true, 1, 50, false));
+    static_assert(!Landing::Enabled(true, 100, 4, true));
+    static_assert(Landing::Enabled(true, 100, 1, false));
+    static_assert(Landing::Enabled(true, 2, 50, false));
+    // The party uses its actual seats. A duo in a squads playlist can take the last two.
+    static_assert(Landing::Weight(7, 5, 2, 0, false) > 0);
+    static_assert(Landing::Weight(7, 5, 4, 0, false) == 0);
+    static_assert(Landing::Weight(6, 2, 4, 0, false) > 0);
+    static_assert(Landing::Weight(7, 7, 1, 0, true) == 0);
+    static_assert(Landing::Weight(3, 0, 1, 0, true) > Landing::Weight(4, 1, 1, 0, true));
+    static_assert(Landing::Weight(8, 0, 4, 0, false) > Landing::Weight(8, 0, 4, 1, false));
+    static_assert(Landing::PreferFallback(3, 0, 20, 18, 4));
+    static_assert(Landing::PreferFallback(8, 8, 2, 2, 4));
+    static_assert(!Landing::PreferFallback(0, 0, 1, 5, 2));
+    static_assert(Landing::PreferFallback(0, 1, 0, 4, 2));
+    // Adjacent loot beats the same roof, but a distant building is not worth splitting up.
+    static_assert(Landing::DropCost(1600, 1600, 2) < Landing::DropCost(200, 200, 2));
+    static_assert(Landing::DropCost(200, 200, 2) < Landing::DropCost(6000, 6000, 2));
+    static_assert(Landing::DropCost(1900, 1700, 4) < Landing::DropCost(1800, 100, 4));
+    for (int32_t Count = 1; Count <= 4; ++Count)
+    {
+        for (int32_t Room = 0; Room <= 100; ++Room)
+        {
+            for (int32_t Taken = 0; Taken <= 100; ++Taken)
+            {
+                const float Weight = Landing::Weight(Room, Taken, Count, 0, Count == 1);
+                assert((Weight > 0) == (Room - Taken >= Count));
+            }
+        }
+    }
+    std::puts("Landing: mode gates, capacity, overflow, squad spacing and solo spread passed.");
+}
+
 int main()
 {
+    TestLanding();
     static_assert(!Rules::Enabled(0, true, false, false));
     static_assert(!Rules::Enabled(3541083, true, false, false)); // 1.2 has no Battle Royale.
     static_assert(Rules::Enabled(3700114, true, false, false));

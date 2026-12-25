@@ -46,6 +46,53 @@ struct FCoreChapterOneBotDecisions
 };
 
 
+// A POI's room counts chests and weapons. Reserve the party in one go, even if its bots
+// are interleaved with another party in the aircraft list.
+struct FCoreChapterOneLanding
+{
+    static constexpr bool Enabled(bool bChapterOne, int32_t Teams, int32_t TeamSize, bool bHotDrop)
+    {
+        return bChapterOne && Teams >= 2 && TeamSize >= 1 && !bHotDrop;
+    }
+
+    static constexpr float Weight(int32_t Room, int32_t Taken, int32_t Party, int32_t FriendlySquads, bool bSolo)
+    {
+        const int32_t Free = Room - Taken;
+        if (Free < Party)
+        {
+            return 0.0f;
+        }
+        // Solos lean towards unoccupied spots. Large teams spread their squads across the map.
+        const float Spread = static_cast<float>(1 + FriendlySquads);
+        const float FirstPick = bSolo && Taken == 0 ? 1.5f : 1.0f;
+        return static_cast<float>(Free) * FirstPick / (Spread * Spread);
+    }
+
+    static constexpr bool PreferFallback(int32_t Room, int32_t Taken, int32_t OtherRoom, int32_t OtherTaken, int32_t Party)
+    {
+        // No spot fits. Arm as many as possible, then compare projected crowding.
+        const int32_t Free = Room > Taken ? Room - Taken : 0;
+        const int32_t OtherFree = OtherRoom > OtherTaken ? OtherRoom - OtherTaken : 0;
+        if (Free != OtherFree)
+        {
+            return Free > OtherFree;
+        }
+        // POIs with only non-weapon loot cannot arm anyone, however empty they look.
+        if (Room == 0 || OtherRoom == 0)
+        {
+            return Room != OtherRoom ? Room > OtherRoom : Taken < OtherTaken;
+        }
+        return (Taken + Party) * OtherRoom < (OtherTaken + Party) * Room;
+    }
+
+    static constexpr float DropCost(float ToLeader, float NearestMate, int32_t SquadSize)
+    {
+        // Like the human-led drop, use horizontal spacing. Never chase perfect separation across town.
+        const float Spacing = SquadSize <= 2 ? 1500.0f : 1800.0f;
+        return ToLeader + (NearestMate < Spacing ? 2.0f * (Spacing - NearestMate) : 0.0f);
+    }
+};
+
 // Draw without replacement. A changed roster can keep its existing assignments up to each quota.
 struct FCoreChapterOneSkillPool
 {

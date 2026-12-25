@@ -4264,11 +4264,13 @@ void FCoreAthenaBotController::JumpOffBus(float Now)
     const TArray<FCoreAthenaBotLoot>& LootList = Manager->GetLoot();
     TArray<FVector> Near;
     const bool bHotDrop = Configuration::Get().bBotHotDrop && bHasHotDrop;
+    const bool bCheckSide = Manager->UseChapterOneLanding() && !bFollowingDrop;
     for (const FCoreAthenaBotLoot& Entry : LootList)
     {
         // The landing spot the manager chose (a named location or a cluster of chests): a weapon in it, else its middle.
         const bool bInSpot = bHasLandingSpot && Dist2D(Entry.Location, LandingSpot) < LandingRadius;
-        if (Entry.bWeapon && (bHasLandingSpot ? bInSpot : bHotDrop ? Dist2D(Entry.Location, HotDrop) < 8000.0f : Dist2D(Entry.Location, Start) < 20000.0f))
+        if (Entry.bWeapon && (bHasLandingSpot ? bInSpot : bHotDrop ? Dist2D(Entry.Location, HotDrop) < 8000.0f : Dist2D(Entry.Location, Start) < 20000.0f)
+            && (!bCheckSide || !Manager->IsBehindBarrier(BusLocation, Entry.Location)))
         {
             Near.Add(Entry.Location);
         }
@@ -4276,7 +4278,8 @@ void FCoreAthenaBotController::JumpOffBus(float Now)
     // A chest is a gun too (the spot's room counts it).
     for (const FCoreAthenaBotContainer& Entry : Manager->GetContainers())
     {
-        if (bHasLandingSpot && Entry.bChest && Entry.Container.Get() && Dist2D(Entry.Location, LandingSpot) < LandingRadius)
+        if (bHasLandingSpot && Entry.bChest && Entry.Container.Get() && Dist2D(Entry.Location, LandingSpot) < LandingRadius
+            && (!bCheckSide || !Manager->IsBehindBarrier(BusLocation, Entry.Location)))
         {
             Near.Add(Entry.Location);
         }
@@ -4297,6 +4300,11 @@ void FCoreAthenaBotController::JumpOffBus(float Now)
     else if (!Manager->FindGroundNear(Start, 15000.0f, DropTarget))
     {
         DropTarget = FVector(Start.X, Start.Y, 0.0f);
+    }
+    // A ground fallback near the bus can still be across a live team barrier.
+    if (bCheckSide && Manager->IsBehindBarrier(BusLocation, DropTarget))
+    {
+        DropTarget = Manager->KeepToSideOfBarrier(BusLocation, DropTarget);
     }
     if (!SpawnPawnAt(Start, RandomRange(0.0f, 360.0f), true))
     {

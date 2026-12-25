@@ -2943,7 +2943,13 @@ void FCoreAthenaBotManager::GatherLandingSpots()
 
 int32_t FCoreAthenaBotManager::GunsAround(const FVector& Center, float Radius) const
 {
-    const auto IsIn = [&](const FVector& Location) { return (Location.X - Center.X) * (Location.X - Center.X) + (Location.Y - Center.Y) * (Location.Y - Center.Y) < Radius * Radius; };
+    // A POI can straddle the wall. Do not count loot on the side the jump cannot reach.
+    const bool bCheckSide = bBarrierUp && UseChapterOneLanding();
+    const auto IsIn = [&](const FVector& Location)
+    {
+        return (Location.X - Center.X) * (Location.X - Center.X) + (Location.Y - Center.Y) * (Location.Y - Center.Y) < Radius * Radius
+            && (!bCheckSide || !IsBehindBarrier(Center, Location));
+    };
     int32_t Guns = 0;
     for (const FCoreAthenaBotContainer& Container : Containers)
     {
@@ -3177,12 +3183,18 @@ void FCoreAthenaBotManager::UpdateFlightPath(float Now)
 #endif
 }
 
+bool FCoreAthenaBotManager::UseChapterOneLanding() const
+{
+    return FCoreChapterOneLanding::Enabled(bChapterOneDecisions, PlaylistTeams, PlaylistTeamSize, Configuration::Get().bBotHotDrop);
+}
+
 void FCoreAthenaBotManager::AssignLandingSpots(float Now, const FAircraftFlight& Flight)
 {
 #if WITH_SERVER_CODE
     // Each spot's moment: when the bus passes closest to it, within the drop zone. It is reachable from there when a
     // skydive covers the distance (Core's 🟡: 700 m; a bot glides ~12 m/s through a 60-80 s fall).
     constexpr float MaxReach = 70000.0f;
+    const bool bPlanLanding = UseChapterOneLanding();
     struct FCandidate
     {
         int32_t Spot;
@@ -3218,7 +3230,7 @@ void FCoreAthenaBotManager::AssignLandingSpots(float Now, const FAircraftFlight&
         };
         const float OwnDistance = DistanceTo(Flight);
         const bool bOtherSide = Algo::AnyOf(Flights, [&](const FAircraftFlight& Other) { return &Other != &Flight && Other.bKnown && DistanceTo(Other) + 1000.0f < OwnDistance; });
-        if (Reach <= MaxReach && !bOtherSide)
+        if (Reach <= MaxReach && !bOtherSide && (!bPlanLanding || !IsBehindBarrier(Flight.Sample, Spot)))
         {
             const float Across = (Spot.X - Flight.Sample.X) * Flight.Direction.Y - (Spot.Y - Flight.Sample.Y) * Flight.Direction.X;
             const float Below = Flight.Sample.Z - Spot.Z;
@@ -3244,6 +3256,24 @@ void FCoreAthenaBotManager::AssignLandingSpots(float Now, const FAircraftFlight&
     // each squad picks its own spot, a spot another squad of its team has taken scoring lower, and a bot without a squad
     // picks alone (CoreV2 #233: a whole team of 20 landed at Shifty Shafts).
     const bool bSquadsInTeams = HasSquadsInTeams();
+    const auto LandsTogether = [&](const FCoreAthenaBotController* Bot)
+    {
+        return PlaylistTeamSize > 1 && (!bSquadsInTeams || Bot->GetSquad() != 0);
+    };
+    // Count this flight only. A partial squad needs fewer slots than the playlist allows.
+    // A bot already following a player has its own destination in UpdatePlayerTeamBots.
+    TMap<uint16_t, int32_t> Aboard;
+    if (bPlanLanding && PlaylistTeamSize > 1)
+    {
+        for (const auto& Bot : PlayerBots)
+        {
+            if (Bot->IsAlive() && Bot->GetState() == ECoreAthenaBotState::InAircraft && !Bot->IsFollowingTeammateDrop()
+                && Bot->GetAircraft() == reinterpret_cast<AActor*>(Flight.Aircraft.Get()) && LandsTogether(Bot.Get()))
+            {
+                ++Aboard.FindOrAdd(SquadKeyOf(Bot.Get()));
+            }
+        }
+    }
     TMap<uint16_t, TPair<const FCandidate*, float>> SquadSpots;
     // Keyed by the team (high half) and the spot's index.
     TMap<uint64_t, int32_t> TeamSquadsAtSpot;
@@ -3266,17 +3296,24 @@ void FCoreAthenaBotManager::AssignLandingSpots(float Now, const FAircraftFlight&
         {
             continue;
         }
-        const bool bWaitsForPlayer = Bot->IsOnPlayersTeam() && HasAlivePlayerOnTeam(GetGameMode(), Bot->GetTeam());
-        const bool bLandsWithSquad = PlaylistTeamSize > 1 && (!bSquadsInTeams || Bot->GetSquad() != 0);
+        const uint8_t PlayerSquad = bPlanLanding && bSquadsInTeams && AFortPlayerStateAthena::HasSquadId() ? Bot->GetSquad() : 0;
+        const bool bWaitsForPlayer = Bot->IsOnPlayersTeam() && HasAlivePlayerOnTeam(GetGameMode(), Bot->GetTeam(), PlayerSquad);
+        const bool bLandsWithSquad = LandsTogether(Bot.Get());
         const uint16_t Squad = SquadKeyOf(Bot.Get());
         if (const TPair<const FCandidate*, float>* Chosen = bLandsWithSquad ? SquadSpots.Find(Squad) : nullptr)
         {
             FCoreAthenaBotLandingSpot& Spot = LandingSpots[Chosen->Key->Spot];
-            ++Spot.Bots;
+            if (!bPlanLanding)
+            {
+                ++Spot.Bots;
+            }
             Bot->SetLandingSpot(Spot.Location, Spot.Radius, bWaitsForPlayer ? Latest : FMath::Clamp(Chosen->Value + RandomRange(0.1f, 0.6f), Earliest, Latest));
             ++Assigned;
             continue;
         }
+        // The first member reserves all slots. Followers reuse the jump without charging the POI twice.
+        const int32_t* Members = bPlanLanding && bLandsWithSquad ? Aboard.Find(Squad) : nullptr;
+        const int32_t Party = Members ? *Members : 1;
         const FCandidate* Best = nullptr;
         if (bHotDrop)
         {
@@ -3292,6 +3329,10 @@ void FCoreAthenaBotManager::AssignLandingSpots(float Now, const FAircraftFlight&
             {
                 const FCoreAthenaBotLandingSpot& Spot = LandingSpots[Candidate.Spot];
                 const int32_t* TeamSquads = bSquadsInTeams ? TeamSquadsAtSpot.Find(TeamSpotKey(Bot->GetTeam(), Candidate.Spot)) : nullptr;
+                if (bPlanLanding)
+                {
+                    return FCoreChapterOneLanding::Weight(Spot.Room, Spot.Bots, Party, TeamSquads ? *TeamSquads : 0, PlaylistTeamSize == 1);
+                }
                 const float Taken = static_cast<float>(1 + (TeamSquads ? *TeamSquads : 0));
                 return static_cast<float>(FMath::Max(Spot.Room - Spot.Bots, 0)) / (Taken * Taken);
             };
@@ -3314,18 +3355,24 @@ void FCoreAthenaBotManager::AssignLandingSpots(float Now, const FAircraftFlight&
                     }
                 }
             }
-            // All full: the least crowded for its guns.
+            // All full or no room for the entire party.
             if (!Best)
             {
                 const auto Crowd = [&](const FCandidate& Candidate) { return static_cast<float>(LandingSpots[Candidate.Spot].Bots) / static_cast<float>(FMath::Max(LandingSpots[Candidate.Spot].Room, 1)); };
                 for (const FCandidate& Candidate : Candidates)
                 {
-                    Best = !Best || Crowd(Candidate) < Crowd(*Best) ? &Candidate : Best;
+                    const auto& Spot = LandingSpots[Candidate.Spot];
+                    const auto& Other = Best ? LandingSpots[Best->Spot] : Spot;
+                    if (!Best || (bPlanLanding ? FCoreChapterOneLanding::PreferFallback(Spot.Room, Spot.Bots, Other.Room, Other.Bots, Party)
+                                              : Crowd(Candidate) < Crowd(*Best)))
+                    {
+                        Best = &Candidate;
+                    }
                 }
             }
         }
         FCoreAthenaBotLandingSpot& Spot = LandingSpots[Best->Spot];
-        ++Spot.Bots;
+        Spot.Bots += Party;
         // The jump: once the spot lies the bot's own angle round from the flight's direction (12.10's JumpOffBus
         // evaluator), before the bus passes it or after; Core jumped every bot within 1.5 s of the closest pass.
         const float JumpAngle = Bot->GetRandomJumpOffAngle() * (3.1415926535897932f / 180.0f);
@@ -4147,6 +4194,9 @@ FVector FCoreAthenaBotManager::PickLandingGun(const FCoreAthenaBotController* Bo
 {
     TArray<FVector> Taken;
     FVector SquadmateSpot;
+    TArray<FVector> OtherSquadTargets;
+    // The human-led path already spaces out the squad in SquadDropSpot.
+    const bool bPlanLanding = UseChapterOneLanding() && !Bot->IsFollowingTeammateDrop();
     bool bHasSquadmate = false;
     // As AssignLandingSpots has it: a bot without a squad in a large team lands on its own.
     const bool bLandsWithSquad = PlaylistTeamSize > 1 && (!HasSquadsInTeams() || Bot->GetSquad() != 0);
@@ -4157,10 +4207,17 @@ FVector FCoreAthenaBotManager::PickLandingGun(const FCoreAthenaBotController* Bo
             continue;
         }
         Taken.Add(Other->GetDropTarget());
-        if (bLandsWithSquad && !bHasSquadmate && SquadKeyOf(Other.Get()) == SquadKeyOf(Bot))
+        if (bLandsWithSquad && (bPlanLanding || !bHasSquadmate) && SquadKeyOf(Other.Get()) == SquadKeyOf(Bot))
         {
-            bHasSquadmate = true;
-            SquadmateSpot = Other->GetDropTarget();
+            if (!bHasSquadmate)
+            {
+                bHasSquadmate = true;
+                SquadmateSpot = Other->GetDropTarget();
+            }
+            else
+            {
+                OtherSquadTargets.Add(Other->GetDropTarget());
+            }
         }
     }
     const auto NearestTaken = [&Taken](const FVector& Gun)
@@ -4183,7 +4240,24 @@ FVector FCoreAthenaBotManager::PickLandingGun(const FCoreAthenaBotController* Bo
     {
         const FVector& Gun = Guns[bHasSquadmate ? Index : FMath::Rand() % Guns.Num()];
         const float Free = NearestTaken(Gun);
-        const float Score = bHasSquadmate ? -(Gun - SquadmateSpot).SizeSquared() : Free;
+        float Score = bHasSquadmate ? -(Gun - SquadmateSpot).SizeSquared() : Free;
+        if (bHasSquadmate && bPlanLanding)
+        {
+            // Different floors of one building can have several guns. Keep the leader in support
+            // range while giving every squadmate, including the third and fourth, room to loot.
+            const auto Horizontal = [&Gun](const FVector& Spot)
+            {
+                const FVector Delta = Gun - Spot;
+                return FMath::Sqrt(Delta.X * Delta.X + Delta.Y * Delta.Y);
+            };
+            const float ToLeader = Horizontal(SquadmateSpot);
+            float NearestMate = ToLeader;
+            for (const FVector& Mate : OtherSquadTargets)
+            {
+                NearestMate = FMath::Min(NearestMate, Horizontal(Mate));
+            }
+            Score = -FCoreChapterOneLanding::DropCost(ToLeader, NearestMate, GetSquadSize());
+        }
         if ((!bHasSquadmate || Free > SameGun * SameGun) && (!Best || Score > BestScore))
         {
             Best = &Gun;
