@@ -811,7 +811,8 @@ private:
     {
         Travel,
         Loot,
-        Teammate
+        Teammate,
+        BlockedRevive
     };
     void MoveTowards(const FVector& Destination, float Now, float AcceptanceRadius = 100.0f, EMovePurpose Purpose = EMovePurpose::Travel);
     void StopMoving();
@@ -824,8 +825,8 @@ private:
     // 21.40's _Movement: a path on the invoker navmesh (AAIController::MoveToLocation with pathfinding), a far goal a leg
     // on the navmesh at a time, the next leg asked for before the last one ends. False when the bot steers instead, and
     // SteerGoal is where it steers to (the goal, or its nearest navmesh point when it is just off the navmesh).
-    bool FollowPath(const FVector& Destination, float Now, float AcceptanceRadius, FVector& SteerGoal, bool bChangingFloor);
-    bool RequestPath(const FVector& Destination, float Now, float AcceptanceRadius, FVector& SteerGoal, bool bChangingFloor);
+    bool FollowPath(const FVector& Destination, float Now, float AcceptanceRadius, FVector& SteerGoal, bool bPrecise);
+    bool RequestPath(const FVector& Destination, float Now, float AcceptanceRadius, FVector& SteerGoal, bool bPrecise);
     // The last resort, without a path: straight at the goal, around what blocks the way (traces ahead at knee and head
     // height across the capsule's width: jump a low obstacle, turn to the side that opens up from a wall).
     void SteerAroundObstacles(FVector& Direction, float Now);
@@ -1559,6 +1560,8 @@ private:
     bool bOnLeg = false;
     FVector PathTarget;
     FVector PathRequestLocation;
+    FCoreChapterOneRoute FloorRoute;
+    FVector FloorDestination = FVector(0.0f, 0.0f, 0.0f);
     float LastPathRequest = -100.0f;
     // Why the bot steers rather than follows a path, for the status line.
     const wchar_t* SteerReason = L"no goal";

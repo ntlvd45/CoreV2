@@ -183,6 +183,34 @@ struct FCoreChapterOneReload
 };
 
 // Decisions for the Core backport only. The manager has already ruled out native Phoebe.
+// Retry a nearby interaction from either side on the existing path-request cadence.
+// The navmesh checks one destination at a time, even in a full lobby.
+struct FCoreChapterOneRoute
+{
+    int32_t Failures = 0;
+    float LastFailure = -1.0f;
+
+    static constexpr bool NeedsCompletePath(bool bPrecise, bool bInStorm, float Distance)
+    {
+        return bPrecise && !bInStorm && Distance <= 1800.0f;
+    }
+
+    int32_t Side(float Now, float Drift)
+    {
+        if (Drift > 120.0f || Now < LastFailure || Now - LastFailure > 3.0f)
+        {
+            Failures = 0;
+        }
+        return Failures == 1 ? 1 : Failures == 2 ? -1 : 0;
+    }
+
+    void Failed(float Now)
+    {
+        LastFailure = Now;
+        Failures = Failures < 3 ? Failures + 1 : 3;
+    }
+};
+
 struct FCoreChapterOneBotDecisions
 {
     static constexpr bool Enabled(uint32_t Changelist, bool bBattleRoyale, bool bCreative, bool bClassic)

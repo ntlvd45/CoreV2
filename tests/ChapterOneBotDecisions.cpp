@@ -245,6 +245,21 @@ static void TestSquadLoot()
 
 int main()
 {
+    static_assert(FCoreChapterOneRoute::NeedsCompletePath(true, false, 1800));
+    static_assert(!FCoreChapterOneRoute::NeedsCompletePath(true, true, 100));
+    static_assert(!FCoreChapterOneRoute::NeedsCompletePath(false, false, 100));
+    static_assert(!FCoreChapterOneRoute::NeedsCompletePath(true, false, 1801));
+    FCoreChapterOneRoute Route;
+    assert(Route.Side(10, 0) == 0);
+    Route.Failed(10);
+    assert(Route.Side(11, 0) == 1);
+    Route.Failed(11);
+    assert(Route.Side(12, 0) == -1);
+    Route.Failed(12);
+    assert(Route.Side(13, 0) == 0);
+    assert(Route.Side(13, 384) == 0 && Route.Failures == 0);
+    Route.Failed(14);
+    assert(Route.Side(18, 0) == 0 && Route.Failures == 0);
     static_assert(Rules::ProtectedAdvance(1600, 0, 90, 3, 40, 10));
     static_assert(Rules::ProtectedAdvance(3800, 250, 150, 7, 80, 20));
     static_assert(!Rules::ProtectedAdvance(900, 0, 100, 4, 100, 10));

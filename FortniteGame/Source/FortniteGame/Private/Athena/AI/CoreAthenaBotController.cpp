@@ -9149,7 +9149,11 @@ void FCoreAthenaBotController::MoveTowards(const FVector& Destination, float Now
         // A new interaction at the same XY can be on a different floor from the old goal.
         StopMoving();
     }
-    if (!bChangingFloor && Dist2D(Location, Destination) <= AcceptanceRadius)
+    // Loot and revives already checked reach before calling us. A short approach through
+    // a closed wall still needs a route, even inside the usual stopping distance.
+    const bool bPrecise = bChangingFloor || (bInteraction && (bApproachingLoot || Purpose == EMovePurpose::BlockedRevive)
+        && Dist2D(Location, Destination) <= 200.0f);
+    if (!bPrecise && Dist2D(Location, Destination) <= AcceptanceRadius)
     {
         StopMoving();
         return;
@@ -9158,7 +9162,7 @@ void FCoreAthenaBotController::MoveTowards(const FVector& Destination, float Now
     // target left their sight, and looked as if they walked); running only while firing.
     SetMovementStyle(!bFiring, Now);
     FVector SteerGoal = Destination;
-    if (FollowPath(Destination, Now, AcceptanceRadius, SteerGoal, bChangingFloor))
+    if (FollowPath(Destination, Now, AcceptanceRadius, SteerGoal, bPrecise))
     {
         bHasMoveGoal = true;
         MoveGoal = Destination;
@@ -9265,7 +9269,7 @@ void FCoreAthenaBotController::StopMoving()
     }
 }
 
-bool FCoreAthenaBotController::FollowPath(const FVector& Destination, float Now, float AcceptanceRadius, FVector& SteerGoal, bool bChangingFloor)
+bool FCoreAthenaBotController::FollowPath(const FVector& Destination, float Now, float AcceptanceRadius, FVector& SteerGoal, bool bPrecise)
 {
 #if WITH_SERVER_CODE
     // 21.40's _Movement with a navmesh: AAIController::MoveToLocation with pathfinding (a partial path where the tiles
@@ -9314,7 +9318,7 @@ bool FCoreAthenaBotController::FollowPath(const FVector& Destination, float Now,
         else
         {
             bPathFollowing = false;
-            if (!bChangingFloor && !bOnLeg && Dist2D(Location, Destination) <= AcceptanceRadius + LastStepDistance)
+            if (!bPrecise && !bOnLeg && Dist2D(Location, Destination) <= AcceptanceRadius + LastStepDistance)
             {
                 // The path ends at the goal's point on the navmesh, a step from the goal itself (an item by a wall, a
                 // chest's front): the last step is straight in.
@@ -9339,7 +9343,7 @@ bool FCoreAthenaBotController::FollowPath(const FVector& Destination, float Now,
     {
         return bPathFollowing;
     }
-    return RequestPath(Destination, Now, AcceptanceRadius, SteerGoal, bChangingFloor);
+    return RequestPath(Destination, Now, AcceptanceRadius, SteerGoal, bPrecise);
 #else
     return false;
 #endif
@@ -9381,7 +9385,7 @@ struct FBotNavFilter
     double MinuteMs = 0.0;
     double MinuteWorstMs = 0.0;
 
-    EPathFollowingRequestResult::Type MoveToLocation(AAIController* AIController, ANavigationData* InNavData, const FVector& Dest, float AcceptanceRadius, float Now, bool bStraightThrough);
+    EPathFollowingRequestResult::Type MoveToLocation(AAIController* AIController, ANavigationData* InNavData, const FVector& Dest, float AcceptanceRadius, float Now, bool bStraightThrough, bool bAllowPartialPath);
 
 private:
     // Every loaded area to smash through: Epic's list and the strengths. The filter passes over one the navigation data
@@ -9463,7 +9467,7 @@ void FBotNavFilter::NoteRequest(bool bFiltered, bool bInTrial, bool bFailed, dou
     }
 }
 
-EPathFollowingRequestResult::Type FBotNavFilter::MoveToLocation(AAIController* AIController, ANavigationData* InNavData, const FVector& Dest, float AcceptanceRadius, float Now, bool bStraightThrough)
+EPathFollowingRequestResult::Type FBotNavFilter::MoveToLocation(AAIController* AIController, ANavigationData* InNavData, const FVector& Dest, float AcceptanceRadius, float Now, bool bStraightThrough, bool bAllowPartialPath)
 {
     if (InNavData && NavData.Get() != reinterpret_cast<UObject*>(InNavData))
     {
@@ -9486,7 +9490,7 @@ EPathFollowingRequestResult::Type FBotNavFilter::MoveToLocation(AAIController* A
         bTrialDone = true;
     }
     const double Started = FPlatformTime::Seconds();
-    const EPathFollowingRequestResult::Type Result = AIController->MoveToLocation(Dest, AcceptanceRadius, false, true, false, false, true, bFilter && !bDropped ? UNavigationQueryFilter::StaticClass() : nullptr);
+    const EPathFollowingRequestResult::Type Result = AIController->MoveToLocation(Dest, AcceptanceRadius, false, true, false, false, bAllowPartialPath, bFilter && !bDropped ? UNavigationQueryFilter::StaticClass() : nullptr);
     const double Ms = (FPlatformTime::Seconds() - Started) * 1000.0;
     if (Filter)
     {
@@ -9506,7 +9510,7 @@ EPathFollowingRequestResult::Type FBotNavFilter::MoveToLocation(AAIController* A
 }
 #endif
 
-bool FCoreAthenaBotController::RequestPath(const FVector& Destination, float Now, float AcceptanceRadius, FVector& SteerGoal, bool bChangingFloor)
+bool FCoreAthenaBotController::RequestPath(const FVector& Destination, float Now, float AcceptanceRadius, FVector& SteerGoal, bool bPrecise)
 {
 #if WITH_SERVER_CODE
     AAIController* AIController = Controller.Get();
@@ -9548,7 +9552,21 @@ bool FCoreAthenaBotController::RequestPath(const FVector& Destination, float Now
     // The path's end on the navmesh. A far goal: a leg 30 m along the way (inside the 40 m of tiles built around the
     // bot), projected onto the navmesh with the height between, else a shorter or a turned one. A path search across
     // hundreds of metres held the game thread for seconds. A near goal: its own point on the navmesh, near it.
-    const bool bFar = Dist2D(Location, Destination) > LegGoalDistance;
+    const float Distance = Dist2D(Location, Destination);
+    const bool bFar = Distance > LegGoalDistance;
+    FVector ZoneCenter;
+    float ZoneRadius = 0.0f;
+    const bool bInStorm = Manager->GetCurrentSafeZone(ZoneCenter, ZoneRadius) && Dist2D(Location, ZoneCenter) > ZoneRadius;
+    const bool bComplete = FCoreChapterOneRoute::NeedsCompletePath(bPrecise, bInStorm, Distance);
+    const int32_t Side = bComplete ? FloorRoute.Side(Now, (Destination - FloorDestination).Size()) : 0;
+    const auto NoteFailure = [&]()
+    {
+        if (bComplete)
+        {
+            FloorDestination = Destination;
+            FloorRoute.Failed(Now);
+        }
+    };
     FVector Target;
     bool bHasTarget = false;
     if (bFar)
@@ -9572,12 +9590,22 @@ bool FCoreAthenaBotController::RequestPath(const FVector& Destination, float Now
             }
         }
     }
-    else if (bChangingFloor)
+    else if (bPrecise)
     {
-        // Stay within half a building level of the requested floor. The normal 15 m
-        // vertical fallback can project directly back to the bot under the ceiling.
-        bHasTarget = UAthenaNavSystem::ProjectPointToNavigation(World, Destination, Target, FVector(150.0f, 150.0f, 180.0f))
-            || UAthenaNavSystem::ProjectPointToNavigation(World, Destination, Target, FVector(350.0f, 350.0f, 180.0f));
+        // On a failed approach, try a nearby landing on the requested floor. A wide
+        // vertical projection could put the bot directly under the same ceiling again.
+        if (Side != 0)
+        {
+            const FVector Way = Distance > 10.0f ? Direction2D(Location, Destination) : FVector(1.0f, 0.0f, 0.0f);
+            const FVector Approach = Destination + FVector(-Way.Y, Way.X, 0.0f) * (110.0f * static_cast<float>(Side));
+            bHasTarget = UAthenaNavSystem::ProjectPointToNavigation(World, Approach, Target, FVector(45.0f, 45.0f, 160.0f))
+                && Dist2D(Target, Destination) <= 160.0f;
+        }
+        if (!bHasTarget)
+        {
+            bHasTarget = UAthenaNavSystem::ProjectPointToNavigation(World, Destination, Target, FVector(150.0f, 150.0f, 180.0f))
+                || UAthenaNavSystem::ProjectPointToNavigation(World, Destination, Target, FVector(350.0f, 350.0f, 180.0f));
+        }
     }
     else
     {
@@ -9587,26 +9615,28 @@ bool FCoreAthenaBotController::RequestPath(const FVector& Destination, float Now
     if (!bHasTarget)
     {
         ++PathFailures;
+        NoteFailure();
         return Steer(bFar ? L"no leg on the navmesh" : L"goal off the navmesh", 1.0f);
     }
 
     // In the storm the shortest way counts, walls to break included: the way round could cost it more health than the
     // wall does time.
-    FVector ZoneCenter;
-    float ZoneRadius = 0.0f;
-    const bool bInStorm = Manager->GetCurrentSafeZone(ZoneCenter, ZoneRadius) && Dist2D(Location, ZoneCenter) > ZoneRadius;
-    const EPathFollowingRequestResult::Type Result = BotNavFilter.MoveToLocation(AIController, UAthenaNavSystem::GetNavData(World), Target, bFar ? 150.0f : AcceptanceRadius, Now, bInStorm);
+    const float Radius = bFar ? 150.0f : bComplete ? FMath::Min(30.0f, AcceptanceRadius) : AcceptanceRadius;
+    const EPathFollowingRequestResult::Type Result = BotNavFilter.MoveToLocation(AIController, UAthenaNavSystem::GetNavData(World), Target, Radius, Now, bInStorm, !bComplete);
     ++PathRequests;
     if (Result == EPathFollowingRequestResult::Failed)
     {
         ++PathFailures;
+        NoteFailure();
         return Steer(L"no path", 1.0f);
     }
     if (Result == EPathFollowingRequestResult::AlreadyAtGoal)
     {
-        // At the goal's point on the navmesh already: the last step straight in.
+        // In reach on the navmesh but still separated by geometry.
+        NoteFailure();
         return Steer(L"last step", 0.75f);
     }
+    FloorRoute = {};
     if (PathRequests == 1)
     {
         UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: %s follows its first path, to (%.0f, %.0f, %.0f) %.0f m away"), *BotName, Destination.X, Destination.Y, Destination.Z, Dist2D(Location, Destination) / 100.0f);
@@ -13792,7 +13822,7 @@ bool FCoreAthenaBotController::ReviveTeammate(float Now)
                 return false;
             }
         }
-        MoveTowards(DownedLocation, Now, bBlocked ? 30.0f : 120.0f, EMovePurpose::Teammate);
+        MoveTowards(DownedLocation, Now, bBlocked ? 30.0f : 120.0f, bBlocked ? EMovePurpose::BlockedRevive : EMovePurpose::Teammate);
         return true;
     }
     ReviveApproach = {};
