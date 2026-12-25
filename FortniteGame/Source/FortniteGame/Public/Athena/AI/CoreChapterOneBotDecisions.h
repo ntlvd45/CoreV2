@@ -197,6 +197,13 @@ struct FCoreChapterOneBotDecisions
         return bInteraction && (Height > 200.0f || Height < -200.0f);
     }
 
+    static constexpr bool ProtectedAdvance(float Distance, float Height, float Health, float SinceBuild, int32_t Materials, int32_t Cost)
+    {
+        // A wall and ramp to push with, plus two pieces in reserve if the push fails.
+        return Distance >= 1600.0f && Distance <= 3800.0f && Height >= -150.0f && Height <= 250.0f
+            && Health >= 90.0f && SinceBuild >= 3.0f && Cost > 0 && Materials / Cost >= 4;
+    }
+
     static constexpr bool StairRise(float NearRise, float FarRise, float StepHeight)
     {
         // Samples 80 cm apart. Allow a continuous ramp or several shallow steps, not a single ledge.

@@ -1027,7 +1027,7 @@ private:
     bool HoldCover(float Now);
     // An enemy a level above it, or behind a build: two ramps towards it with a wall under and in front of them (Core's), and
     // the way up them.
-    bool OffensiveBuilding(float Now, AFortPawn* Target);
+    bool OffensiveBuilding(float Now, AFortPawn* Target, bool bClosingDistance);
     bool StartRampTurn(float Now, AFortPawn* Target, const FVector& Location, const FVector& ToTarget);
     bool FinishRampTurn(float Now, const FVector& Location, float Along, float Side);
     bool ClimbRamp(float Now);

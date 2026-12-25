@@ -2541,6 +2541,20 @@ void FCoreAthenaBotController::InitializeSkills(int32_t Level, int32_t InSkillBa
     Building.SingleWallWeight = PhoebeSkillSetValue(L"Phoebe.Skill.Building.Defensive.SingleWallWeight", AIBotSkills.SkillLevel, { 75.0f, 75.0f, 75.0f, 75.0f, 75.0f, 75.0f, 75.0f, 75.0f, 75.0f });
     Building.SingleRampWeight = PhoebeSkillSetValue(L"Phoebe.Skill.Building.Defensive.SingleRampWeight", AIBotSkills.SkillLevel, { 24.0f, 24.0f, 24.0f, 24.0f, 24.0f, 24.0f, 24.0f, 24.0f, 24.0f });
     Building.SingleRoofWeight = PhoebeSkillSetValue(L"Phoebe.Skill.Building.Defensive.SingleRoofWeight", AIBotSkills.SkillLevel, { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f });
+    if (Manager->UseChapterOneDecisions())
+    {
+        // React to a second angle sooner, keeping the skill spread and normal placement speed.
+        // Adjust the local copy after loading the rows so a playlist's costs and restrictions still apply.
+        Building.UnderFireDelayBetweenBuilds *= 0.6f;
+        Building.DefensiveBuildingDelayBetweenBuilds *= 0.65f;
+        Building.DefensiveBuildingDelayDeviationBetweenBuilds *= 0.65f;
+        Building.OffensiveDelayBetweenBuilds *= 0.65f;
+        Building.BunkerCooldownDuration *= 0.75f;
+        Building.CoverOdds = FMath::Min(0.95f, Building.CoverOdds + 0.2f);
+        Building.OffensiveOdds = FMath::Min(0.9f, Building.OffensiveOdds + 0.15f);
+        Building.BunkerOddsToActivate = FMath::Min(1.0f, Building.BunkerOddsToActivate + 0.15f);
+        Building.OddsToBeUsedAgainstUnknownThreat = FMath::Min(0.9f, Building.OddsToBeUsedAgainstUnknownThreat + 0.15f);
+    }
     // AI_skill_phoebe_bot_evasiveManeuvers' overlay terms. Fallback keys are 12.60's rows (CL-13315662).
     FCoreAthenaBotEvasiveManeuversSkills& Evasive = AIBotSkills.EvasiveManeuvers;
     Evasive.CrouchOverlayWeight = PhoebeSkillSetValue(L"Phoebe.Skill.EvasiveManeuvers.CrouchOverlayWeight", AIBotSkills.SkillLevel, { 0.1f, 0.1f, 0.1f, 0.1f, 0.15f, 0.15f, 0.2f, 0.2f, 0.3f });
@@ -7378,7 +7392,7 @@ bool FCoreAthenaBotController::RangeAttack(float Now)
     {
         // Keep aiming and firing while the squadmate holds the original angle.
     }
-    else if (OffensiveBuilding(Now, Target))
+    else if (OffensiveBuilding(Now, Target, Distance > IdealAttackRange))
     {
         // The build goes up from the next frame (TickBuildingQueue).
         StopFiring();
@@ -12005,7 +12019,7 @@ bool FCoreAthenaBotController::HoldCover(float Now)
 #endif
 }
 
-bool FCoreAthenaBotController::OffensiveBuilding(float Now, AFortPawn* Target)
+bool FCoreAthenaBotController::OffensiveBuilding(float Now, AFortPawn* Target, bool bClosingDistance)
 {
 #if WITH_SERVER_CODE
     // Core's best guess: 21.40 has no evaluator that attacks with builds (its perks are Bunker and Ambush, its building
@@ -12023,19 +12037,34 @@ bool FCoreAthenaBotController::OffensiveBuilding(float Now, AFortPawn* Target)
     const float Distance = Dist2D(Location, TargetLocation);
     const bool bAbove = TargetLocation.Z - Location.Z > 250.0f;
     // Without the line of sight, RangeAttack only gets here for a target in a build of its own (IsTargetBoxedIn).
-    if ((!bAbove && bHasVisualLineOfSightOnTarget) || Distance < 1200.0f || Distance > 5000.0f)
+    const bool bAdvance = !bAbove && bHasVisualLineOfSightOnTarget;
+    const bool bChapterOne = Manager->UseChapterOneDecisions();
+    if (Distance < 1200.0f || Distance > 5000.0f || (bChapterOne && (bHeadingForSafeZone || Target->bIsDBNO)))
     {
         return false;
     }
+    if (bAdvance)
+    {
+        if (!bChapterOne || !bClosingDistance || ReloadIndex >= 0)
+        {
+            return false;
+        }
+        const int32_t Kind = static_cast<int32_t>(Algo::MaxElement(Materials) - Materials);
+        if (!FCoreChapterOneBotDecisions::ProtectedAdvance(Distance, TargetLocation.Z - Location.Z,
+            Pawn->GetHealth() + Pawn->GetShield(), Now - LastBuildTime, Materials[Kind], BuildingPieceCostOf(Kind)))
+        {
+            return false;
+        }
+    }
     // One roll every few seconds, whatever comes of it.
-    NextOffensiveBuildTime = Now + 4.0f;
+    NextOffensiveBuildTime = Now + (bChapterOne ? 2.5f : 4.0f);
     const FCoreAthenaBotBuildingSkills& Skills = AIBotSkills.Building;
     UCharacterMovementComponent* Movement = static_cast<ACharacter*>(reinterpret_cast<APawn*>(Pawn))->CharacterMovement;
     if (!Movement || Movement->MovementMode != MoveWalking || FMath::FRand() > Skills.OffensiveOdds)
     {
         return false;
     }
-    if (Manager->UseChapterOneDecisions() && bHasVisualLineOfSightOnTarget && !Target->bIsDBNO && !bHeadingForSafeZone
+    if (bChapterOne && bAbove && bHasVisualLineOfSightOnTarget
         && StartRampTurn(Now, Target, Location, TargetLocation - Location))
     {
         NextOffensiveBuildTime = Now + Skills.OffensiveDelayBetweenBuilds * RandomRange(0.8f, 1.2f);
@@ -12044,9 +12073,13 @@ bool FCoreAthenaBotController::OffensiveBuilding(float Now, AFortPawn* Target)
     TArray<FCoreAthenaBotBuildDescriptor> Descriptors = {
         { { 0, 0, 0 }, ECoreOrientedConstructionBuildingType::WallForward },
         { { 0, 0, 0 }, ECoreOrientedConstructionBuildingType::RampForward },
-        { { 1, 0, 1 }, ECoreOrientedConstructionBuildingType::RampForward },
-        { { 1, 0, 1 }, ECoreOrientedConstructionBuildingType::WallForward },
     };
+    // On level ground, one protected step is enough. Don't spend another two pieces to overshoot the fight.
+    if (!bAdvance)
+    {
+        Descriptors.Add({ { 1, 0, 1 }, ECoreOrientedConstructionBuildingType::RampForward });
+        Descriptors.Add({ { 1, 0, 1 }, ECoreOrientedConstructionBuildingType::WallForward });
+    }
     // A third level up at an enemy the second leaves above it, no more: the bot may come off the side of it in the fight.
     if (TargetLocation.Z - Location.Z > 2.0f * BuildingLevelHeight)
     {
@@ -12069,7 +12102,7 @@ bool FCoreAthenaBotController::OffensiveBuilding(float Now, AFortPawn* Target)
     if (Logged++ < 40)
     {
         UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: %s ramps up at %s %.0f m away, %s (%d pieces)"), *BotName, *NameOf(reinterpret_cast<UObject*>(Target)), Distance / 100.0f,
-            bAbove ? L"above it" : L"behind a build", BuildQueue.Descriptors.Num());
+            bAbove ? L"above it" : bAdvance ? L"on level ground" : L"behind a build", BuildQueue.Descriptors.Num());
     }
     return true;
 #else

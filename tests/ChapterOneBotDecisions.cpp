@@ -245,6 +245,15 @@ static void TestSquadLoot()
 
 int main()
 {
+    static_assert(Rules::ProtectedAdvance(1600, 0, 90, 3, 40, 10));
+    static_assert(Rules::ProtectedAdvance(3800, 250, 150, 7, 80, 20));
+    static_assert(!Rules::ProtectedAdvance(900, 0, 100, 4, 100, 10));
+    static_assert(!Rules::ProtectedAdvance(4000, 0, 100, 4, 100, 10));
+    static_assert(!Rules::ProtectedAdvance(2200, -300, 100, 4, 100, 10));
+    static_assert(!Rules::ProtectedAdvance(2200, 0, 70, 4, 100, 10));
+    static_assert(!Rules::ProtectedAdvance(2200, 0, 100, 2, 100, 10));
+    static_assert(!Rules::ProtectedAdvance(2200, 0, 100, 4, 39, 10));
+    static_assert(!Rules::ProtectedAdvance(2200, 0, 100, 4, 100, 0));
     static_assert(Rules::StairRise(40, 85, 45));
     static_assert(Rules::StairRise(60, 120, 45));
     static_assert(!Rules::StairRise(45, 45, 45));
