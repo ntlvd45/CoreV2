@@ -4932,24 +4932,28 @@ void FCoreAthenaBotController::UpdateCurrentTarget(float Now)
         StopMoving();
     }
     const bool bWasFlanking = FlankUntil > 0.0f;
+    const bool bWasStepping = CombatStepUntil > 0.0f;
     SupportUntil = 0.0f;
-    if (bRememberSight && bInSight && !bTeammateDown && Now >= CoverMoveUntil && State == ECoreAthenaBotState::Landed
-        && (SquadBots.Num() > 0 || SquadPlayers.Num() > 0))
+    const bool bEngaged = bRememberSight && bInSight && !bTeammateDown && Now >= CoverMoveUntil && State == ECoreAthenaBotState::Landed;
+    if (bEngaged && Now >= FlankUntil && PlanCombatStep(Now, NewTarget, SquadBots.Num() > 0 && ShouldCoverAdvance(Now, NewTarget, SquadBots)))
     {
-        if (Now >= FlankUntil && ShouldCoverAdvance(Now, NewTarget, SquadBots))
-        {
-            // Refresh on the existing perception tick only. No squad scan in RangeAttack.
-            SupportUntil = Now + 0.6f;
-            FlankUntil = 0.0f;
-        }
-        else
-        {
-            PlanFlank(Now, NewTarget, SquadBots, SquadPlayers);
-        }
+        FlankUntil = 0.0f;
     }
     else
     {
-        FlankUntil = 0.0f;
+        CombatStepUntil = 0.0f;
+        if (bEngaged && (SquadBots.Num() > 0 || SquadPlayers.Num() > 0))
+        {
+            PlanFlank(Now, NewTarget, SquadBots, SquadPlayers);
+        }
+        else
+        {
+            FlankUntil = 0.0f;
+        }
+    }
+    if (bWasStepping && CombatStepUntil <= 0.0f)
+    {
+        StopMoving();
     }
     if (bWasFlanking && Now >= FlankUntil)
     {
@@ -6859,6 +6863,107 @@ void FCoreAthenaBotController::CheckWeaponFireResult(float Now)
         bWorks ? L"works, the game fires it" : L"spent no ammo, Core fires it", WeaponFireAmmoBefore, AmmoNow, *NameOf(static_cast<UObject*>(Weapon->ActiveAbility)));
 }
 
+// Perception chooses once for a short run. Keep firing during it, but abandon
+// it immediately when cover, a revive, a new target or the storm takes priority.
+bool FCoreAthenaBotController::PlanCombatStep(float Now, AFortPawn* Enemy, bool bPartnerMoving)
+{
+#if WITH_SERVER_CODE
+    AFortPlayerPawnAthena* Pawn = GetPawn();
+    if (!Pawn || !Enemy || Enemy->bIsDBNO || HealingItem || IsReviving() || bHeadingForSafeZone || ReloadIndex >= 0
+        || bPickaxeEquipped || EquippedIndex < 0 || EquippedIndex >= WeaponList.Num()
+        || Now < CoverEndTime || Now < ClimbEndTime || BuildQueue.Descriptors.Num() > 0)
+    {
+        return false;
+    }
+    const FCoreAthenaBotWeapon& Gun = WeaponList[EquippedIndex];
+    const FVector Here = LastKnownPosition;
+    const FVector There = LastSeenTargetLocation;
+    const float Distance = Dist2D(Here, There);
+    if (Gun.LoadedAmmo <= 0 || Distance < 800.0f || Distance > Gun.MaxAttackRange)
+    {
+        return false;
+    }
+    if (CombatStepUntil > Now && StepTarget.Get() == Enemy && LastHurtTime <= StepStarted)
+    {
+        return true;
+    }
+    const bool bShotgun = Gun.Type == ECoreAthenaBotWeaponType::Shotgun;
+    const bool bSMG = Gun.Type == ECoreAthenaBotWeaponType::SMG;
+    const bool bCanStep = Now >= NextCombatStep && Distance <= 3600.0f && FMath::Abs(There.Z - Here.Z) <= 250.0f
+        && (bShotgun || bSMG || Gun.Type == ECoreAthenaBotWeaponType::AssaultRifle);
+    using EMove = FCoreChapterOneTactics::EMove;
+    const EMove Choice = FCoreChapterOneTactics::Choose(AIBotSkills.SkillLevel, Pawn->GetHealth() + Pawn->GetShield(),
+        Distance, Gun.IdealAttackRange, Now - TargetVisibleSince, bShotgun || bSMG, Gun.LoadedAmmo >= (bShotgun ? 2 : 6),
+        ShotAtTarget.Get() == Enemy && Now - LastOpeningHitTime <= 2.5f, Now - LastHurtTime < 2.0f, bPartnerMoving, bCanStep, BotIndex);
+    if (Choice == EMove::Support)
+    {
+        SupportUntil = Now + 0.6f;
+        CombatStepUntil = 0.0f;
+        return true;
+    }
+    if (Choice == EMove::Fight)
+    {
+        return false;
+    }
+
+    // Try the preferred shoulder, then the other. Avoid repeating expensive floor
+    // traces every perception update when both sides of a doorway are blocked.
+    NextCombatStep = Now + 1.25f;
+    const FVector Forward = Direction2D(Here, There);
+    const FVector Side(-Forward.Y, Forward.X, 0.0f);
+    const float Depth = Choice == EMove::Close ? 420.0f : Choice == EMove::OpenDistance ? -320.0f : 0.0f;
+    const float Width = Choice == EMove::ChangeAngle ? 430.0f : 230.0f;
+    float Sign = StrafeSign < 0.0f ? -1.0f : 1.0f;
+    for (int32_t Attempt = 0; Attempt < 2; ++Attempt, Sign = -Sign)
+    {
+        const FVector Spot = Here + Forward * Depth + Side * (Width * Sign);
+        if (Dist2D(Spot, There) > Gun.MaxAttackRange || !CanStepTo(Here, Spot, Now)
+            || !HasClearShot(Pawn, Spot + FVector(0.0f, 0.0f, 60.0f), There + FVector(0.0f, 0.0f, 40.0f), Enemy))
+        {
+            continue;
+        }
+        CombatStepGoal = Spot;
+        StepTarget = Enemy;
+        CombatStepUntil = Now + 1.65f;
+        StepProgress = StepStarted = Now;
+        StepRemaining = Dist2D(Here, Spot);
+        NextCombatStep = Now + RandomRange(3.0f, 5.0f);
+        bStepForward = Choice == EMove::Close;
+        StopMoving();
+        return true;
+    }
+#endif
+    return false;
+}
+
+bool FCoreAthenaBotController::MoveCombatStep(float Now, AFortPawn* Enemy, const FVector& Here)
+{
+    if (CombatStepUntil <= 0.0f)
+    {
+        return false;
+    }
+    const float Remaining = Dist2D(Here, CombatStepGoal);
+    if (Enemy != StepTarget.Get() || !bHasVisualLineOfSightOnTarget || Enemy->bIsDBNO || bHeadingForSafeZone
+        || ReloadIndex >= 0 || LastHurtTime > StepStarted || !FCoreChapterOnePosition::KeepMoving(Now, CombatStepUntil, StepProgress, Remaining))
+    {
+        CombatStepUntil = 0.0f;
+        StopMoving();
+        return false;
+    }
+    if (Remaining < StepRemaining - 40.0f)
+    {
+        StepRemaining = Remaining;
+        StepProgress = Now;
+    }
+    if (bStepForward)
+    {
+        AdvanceTarget = Enemy;
+        LastAdvanceTime = Now;
+    }
+    MoveTowards(CombatStepGoal, Now, 70.0f);
+    return true;
+}
+
 bool FCoreAthenaBotController::ShouldCoverAdvance(float Now, AFortPawn* Enemy, const TArray<FCoreAthenaBotController*>& SquadBots) const
 {
 #if WITH_SERVER_CODE
@@ -7452,6 +7557,10 @@ bool FCoreAthenaBotController::RangeAttack(float Now)
     else if (Manager->UseChapterOneDecisions() && MoveToFlank(Now, Target, Location))
     {
         // Keep aiming and firing while the squadmate holds the original angle.
+    }
+    else if (CombatStepUntil > 0.0f && Manager->UseChapterOneDecisions() && MoveCombatStep(Now, Target, Location))
+    {
+        // The shot below still uses the normal tracking, aim error and firing interval.
     }
     else if (!bSupport && OffensiveBuilding(Now, Target, Distance > IdealAttackRange))
     {

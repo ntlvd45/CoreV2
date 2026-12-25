@@ -766,6 +766,8 @@ private:
     bool RangeAttack(float Now);
     bool CanStepTo(const FVector& From, const FVector& To, float Now) const;
     bool SeekCombatCover(float Now, AFortPawn* Enemy, const FVector& Here, const FVector& Threat);
+    bool PlanCombatStep(float Now, AFortPawn* Enemy, bool bPartnerMoving);
+    bool MoveCombatStep(float Now, AFortPawn* Enemy, const FVector& Here);
     bool ShouldCoverAdvance(float Now, AFortPawn* Enemy, const TArray<FCoreAthenaBotController*>& SquadBots) const;
     void PlanFlank(float Now, AFortPawn* Enemy, const TArray<FCoreAthenaBotController*>& SquadBots, const TArray<AFortPlayerPawnAthena*>& SquadPlayers);
     bool MoveToFlank(float Now, AFortPawn* Enemy, const FVector& Here);
@@ -1216,6 +1218,14 @@ private:
     TWeakObjectPtr<AFortPawn> AdvanceTarget;
     float LastAdvanceTime = -100.0f;
     float SupportUntil = 0.0f;
+    TWeakObjectPtr<AFortPawn> StepTarget;
+    FVector CombatStepGoal;
+    float CombatStepUntil = 0.0f;
+    float NextCombatStep = 0.0f;
+    float StepStarted = 0.0f;
+    float StepProgress = 0.0f;
+    float StepRemaining = 0.0f;
+    bool bStepForward = false;
     TWeakObjectPtr<AFortPawn> FlankTarget;
     FVector FlankGoal;
     float FlankUntil = 0.0f;

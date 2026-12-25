@@ -2,6 +2,49 @@
 
 #include <stdint.h>
 
+// Compare short moves with fighting from the current angle. Scores are relative to
+// that safe default. A better shot never makes an unsafe destination walkable.
+struct FCoreChapterOneTactics
+{
+    enum class EMove : uint8_t { Fight, Support, Close, OpenDistance, ChangeAngle };
+
+    static constexpr EMove Choose(float Skill, float Health, float Distance, float Ideal, float VisibleFor,
+        bool bCloseGun, bool bFullBurst, bool bOpening, bool bHurt, bool bPartnerMoving, bool bCanStep, int32_t Index)
+    {
+        EMove Best = EMove::Fight;
+        int32_t Score = 50;
+        auto Consider = [&](EMove Move, int32_t Value)
+        {
+            if (Value > Score)
+            {
+                Best = Move;
+                Score = Value;
+            }
+        };
+        const bool bWeak = Health < 85.0f;
+        const bool bCrowded = Distance < Ideal * 0.65f;
+        const int32_t Confidence = (Skill >= 2000.0f ? 8 : 0) + (Index % 3) * 4;
+        if (bPartnerMoving)
+        {
+            Consider(EMove::Support, 78 + (bFullBurst ? 8 : -15) - (bCrowded ? 10 : 0));
+        }
+        if (!bCanStep || VisibleFor < (Skill < 1000.0f ? 1.2f : 0.55f))
+        {
+            return Best;
+        }
+        if (bFullBurst && !bHurt && !bWeak && Distance > 1300.0f && Distance > Ideal * 0.75f)
+        {
+            Consider(EMove::Close, 14 + Confidence + (bOpening ? 35 : 0) + (bCloseGun ? 18 : 0)
+                + (Distance > Ideal ? 15 : 0) - (bPartnerMoving ? 25 : 0));
+        }
+        Consider(EMove::OpenDistance, 5 + (bCrowded ? 30 : 0) + (bWeak ? 25 : 0) + (bHurt ? 25 : 0)
+            + (bFullBurst ? 0 : 14) - (bCloseGun ? 12 : 0));
+        Consider(EMove::ChangeAngle, 14 + Confidence + (VisibleFor > 2.5f ? 23 : 0)
+            + (bHurt ? 15 : 0) - (bOpening ? 12 : 0) - (bFullBurst ? 0 : 10));
+        return Best;
+    }
+};
+
 struct FCoreChapterOnePosition
 {
     static constexpr bool NeedsCover(float Skill, float Health, float Distance, float SinceHit, float ReloadLeft, float VisibleFor)
