@@ -7032,21 +7032,43 @@ bool FCoreAthenaBotController::RangeAttack(float Now)
         StopMoving();
         const FVector Toward = Direction2D(Location, TargetLocation);
         const FVector Side(-Toward.Y, Toward.X, 0.0f);
-        // Not off a roof or a cliff, backing off or to the side (AvoidDrop's look): the other side, or neither.
+        const bool bAdaptive = State == ECoreAthenaBotState::Landed && Manager->UseChapterOneDecisions();
+        const bool bPressed = Now - LastHurtTime < 1.0f || ReloadIndex >= 0;
+        // Choose a side before testing the ground. Changing after the probe sent the first step
+        // over the very edge the bot was trying to avoid. Keep the existing five probes per second.
         if (Now >= NextStrafeProbe)
         {
             NextStrafeProbe = Now + 0.2f;
+            FVector Center;
+            float Radius = 0.0f;
+            const bool bCheckZone = bAdaptive && Manager->GetCurrentSafeZone(Center, Radius);
+            const float FromCenter = bCheckZone ? Dist2D(Location, Center) : 0.0f;
+            if (bAdaptive && Now >= NextStrafeChange)
+            {
+                NextStrafeChange = Now + FCoreChapterOneStrafe::Duration(AIBotSkills.SkillLevel, Distance, bPressed, FMath::FRand());
+                if (FMath::FRand() < (bPressed ? 0.75f : 0.55f))
+                {
+                    StrafeSign = -StrafeSign;
+                    StrafeAmount = 0.0f;
+                }
+            }
             FCoreJumpReach Reach;
             const bool bReach = GetJumpReach(Pawn, Location, Reach);
             const float Ahead = Reach.Radius + 200.0f;
             bDropBehind = bReach && bBackOff && IsDropAhead(Pawn, Location, Reach, Toward * -1.0f, Ahead);
-            bDropBeside = bReach && IsDropAhead(Pawn, Location, Reach, Side * StrafeSign, Ahead);
+            const auto UnsafeSide = [&]()
+            {
+                const FVector Way = Side * StrafeSign;
+                return (bCheckZone && FCoreChapterOneStrafe::UnsafeStep(FromCenter, Dist2D(Location + Way * Ahead, Center), Radius))
+                    || (bReach && IsDropAhead(Pawn, Location, Reach, Way, Ahead));
+            };
+            bDropBeside = UnsafeSide();
             if (bDropBeside)
             {
                 StrafeSign = -StrafeSign;
                 StrafeAmount = 0.0f;
                 NextStrafeChange = Now + RandomRange(0.9f, 2.2f);
-                bDropBeside = IsDropAhead(Pawn, Location, Reach, Side * StrafeSign, Ahead);
+                bDropBeside = UnsafeSide();
             }
         }
         // Nor back out of the circle: it would run in again from there (ShouldHeadForSafeZone's edge), over and over.
@@ -7060,7 +7082,7 @@ bool FCoreAthenaBotController::RangeAttack(float Now)
         // Strafing (the community list: bots strafe in fights): side to side across the line of fire, changing
         // direction every second or so.
         // The input eases from one side to the other (about a third of a second) instead of flipping in a frame.
-        if (Now >= NextStrafeChange)
+        if (!bAdaptive && Now >= NextStrafeChange)
         {
             NextStrafeChange = Now + RandomRange(0.9f, 2.2f);
             StrafeSign = FMath::FRand() < 0.6f ? -StrafeSign : StrafeSign;
@@ -7069,7 +7091,10 @@ bool FCoreAthenaBotController::RangeAttack(float Now)
         LastStrafeTime = Now;
         StrafeAmount = StrafeAmount < StrafeSign ? FMath::Min(StrafeAmount + Step, StrafeSign) : FMath::Max(StrafeAmount - Step, StrafeSign);
         SetMovementStyle(false, Now);
-        if (FMath::Abs(StrafeAmount) > 0.05f && !bDropBeside)
+        const bool bSteady = bAdaptive && bTargeting && bHasVisualLineOfSightOnTarget && !bBackOff && !bHeadingForSafeZone
+            && Equipped && (Equipped->Type == ECoreAthenaBotWeaponType::AssaultRifle || Equipped->Type == ECoreAthenaBotWeaponType::Sniper)
+            && FCoreChapterOneStrafe::SteadyAim(AIBotSkills.SkillLevel, Distance, NextStrafeChange - Now, bPressed);
+        if (!bSteady && FMath::Abs(StrafeAmount) > 0.05f && !bDropBeside)
         {
             Pawn->AddMovementInput(Side * StrafeAmount, 0.8f, false);
         }
@@ -7146,9 +7171,21 @@ bool FCoreAthenaBotController::RangeAttack(float Now)
         }
         if (Now >= BurstUntil)
         {
-            const float Hold = RollWithDeviation(WeaponSkill.TriggerHoldDuration, WeaponSkill.TriggerHoldDeviationTime);
+            float Hold = RollWithDeviation(WeaponSkill.TriggerHoldDuration, WeaponSkill.TriggerHoldDeviationTime);
+            float Delay = RollWithDeviation(WeaponSkill.DelayBetweenShots, WeaponSkill.DelayDeviationTimeBetweenShots);
+            if (State == ECoreAthenaBotState::Landed && Manager->UseChapterOneDecisions() && bHasVisualLineOfSightOnTarget
+                && Held && Held->RangedSkillCategory == ECoreAthenaBotRangedWeaponCategory::FullAutoRifle && Held->FiringRate > 0.0f
+                && Distance >= 3000.0f && AIBotSkills.SkillLevel >= 1000.0f)
+            {
+                const float ShortHold = FCoreChapterOneRifle::Hold(Hold, WeaponInterval, AIBotSkills.SkillLevel, Distance, FMath::FRand());
+                if (ShortHold < Hold)
+                {
+                    Hold = ShortHold;
+                    Delay = FMath::Max(Delay, 0.25f);
+                }
+            }
             BurstUntil = Now + Hold;
-            NextTriggerPressTime = Now + Hold + RollWithDeviation(WeaponSkill.DelayBetweenShots, WeaponSkill.DelayDeviationTimeBetweenShots);
+            NextTriggerPressTime = Now + Hold + Delay;
         }
         NextShotTime = ShotTime + WeaponInterval < BurstUntil ? ShotTime + WeaponInterval : FMath::Max(NextTriggerPressTime, ShotTime + WeaponInterval);
         // A held fire cue lasts while the trigger would be: through to the next shot when it follows at about the gun's

@@ -5,6 +5,51 @@
 
 using Rules = FCoreChapterOneBotDecisions;
 
+static void TestRifleBursts()
+{
+    using Rifle = FCoreChapterOneRifle;
+    static_assert(Rifle::Hold(4, 0.2f, 2300, 2999, 0) == 4);
+    static_assert(Rifle::Hold(4, 0.2f, 900, 6000, 0) == 4);
+    static_assert(Rifle::Hold(4, 0, 2300, 6000, 0) == 4);
+    static_assert(Rifle::Hold(0.1f, 0.2f, 2300, 6000, 0) == 0.1f);
+    for (int32_t Rate = 2; Rate <= 16; ++Rate)
+    {
+        const float Interval = 1.0f / static_cast<float>(Rate);
+        for (int32_t Roll = 0; Roll < 10; ++Roll)
+        {
+            const float Variation = static_cast<float>(Roll) / 10.0f;
+            const float Far = Rifle::Hold(6, Interval, 2300, 5000, Variation);
+            const float Mid = Rifle::Hold(6, Interval, 2300, 3000, Variation);
+            const float Regular = Rifle::Hold(6, Interval, 1300, 5000, Variation);
+            assert(Far < Mid && Far < Regular);
+            int32_t Count = 0;
+            for (float Time = 0; Time < Far; Time += Interval)
+            {
+                ++Count;
+            }
+            assert(Count == (Roll < 5 ? 4 : 3));
+        }
+    }
+}
+
+static void TestStrafing()
+{
+    using Step = FCoreChapterOneStrafe;
+    static_assert(Step::Duration(2300, 900, false, 0) < Step::Duration(1300, 900, false, 0));
+    static_assert(Step::Duration(2300, 3000, true, 1) < Step::Duration(2300, 3000, false, 1));
+    static_assert(Step::Duration(600, 3000, true, 0) == Step::Duration(600, 900, false, 0));
+    static_assert(Step::UnsafeStep(950, 1001, 1000));
+    static_assert(Step::UnsafeStep(1100, 1200, 1000));
+    static_assert(!Step::UnsafeStep(1200, 1100, 1000));
+    static_assert(!Step::UnsafeStep(950, 1000, 1000));
+    static_assert(!Step::UnsafeStep(950, 1300, 0));
+    static_assert(Step::SteadyAim(2000, 3000, 0.4f, false));
+    static_assert(!Step::SteadyAim(2000, 3000, 0.4f, true));
+    static_assert(!Step::SteadyAim(2000, 900, 0.4f, false));
+    static_assert(!Step::SteadyAim(600, 3000, 0.2f, false));
+    static_assert(!Step::SteadyAim(2000, 3000, -0.1f, false));
+}
+
 static void TestSightLoss()
 {
     using Sight = FCoreChapterOneSight;
@@ -163,8 +208,11 @@ int main()
     }
     std::puts("Ramp turns: 80 bearings, skill, materials, health, height and landing bounds passed.");
     TestSquadLoot();
+    TestRifleBursts();
+    TestStrafing();
     TestSightLoss();
     TestReloadUnderPressure();
+    std::puts("Combat: reload pressure, sight loss, strafe safety and rifle bursts passed.");
     TestLanding();
     static_assert(!Rules::Enabled(0, true, false, false));
     static_assert(!Rules::Enabled(3541083, true, false, false)); // 1.2 has no Battle Royale.

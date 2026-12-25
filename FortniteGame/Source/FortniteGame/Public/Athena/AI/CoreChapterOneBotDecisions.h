@@ -2,6 +2,53 @@
 
 #include <stdint.h>
 
+struct FCoreChapterOneRifle
+{
+    // At range, release the trigger between groups. This limits a long hold, never extends a short
+    // one. Expressing the cap in rounds keeps the behaviour consistent across rifle fire rates.
+    static constexpr float Hold(float Rolled, float Interval, float Skill, float Distance, float Variation)
+    {
+        if (Interval <= 0.0f || Skill < 1000.0f || Distance < 3000.0f)
+        {
+            return Rolled;
+        }
+        const int32_t Rounds = (Distance >= 5000.0f ? 3 : 5) + (Skill < 2000.0f ? 2 : 0) + (Variation < 0.5f ? 1 : 0);
+        // Shot one is at time zero. Release halfway before the next interval to avoid rounding up.
+        const float Limit = (static_cast<float>(Rounds) - 0.5f) * Interval;
+        return Rolled < Limit ? Rolled : Limit;
+    }
+};
+
+struct FCoreChapterOneStrafe
+{
+    static constexpr float Duration(float Skill, float Distance, bool bPressed, float Roll)
+    {
+        if (Skill < 1000.0f)
+        {
+            return 0.9f + 1.3f * Roll;
+        }
+        // A short dodge while changing magazines, taking hits or duelling at shotgun range.
+        if (bPressed || Distance < 1200.0f)
+        {
+            return (Skill >= 2000.0f ? 0.55f : 0.8f) + 0.65f * Roll;
+        }
+        return 0.95f + 1.35f * Roll;
+    }
+
+    static constexpr bool UnsafeStep(float Current, float Next, float Radius)
+    {
+        // Allow steps back into the zone even when both positions are outside its edge.
+        return Radius > 0.0f && Next > Radius && Next > Current;
+    }
+
+    static constexpr bool SteadyAim(float Skill, float Distance, float UntilChange, bool bPressed)
+    {
+        // Settle briefly at the end of a long strafe. Normal weapon spread still applies.
+        return Skill >= 1000.0f && !bPressed && Distance >= 2500.0f && UntilChange > 0.0f
+            && UntilChange <= (Skill >= 2000.0f ? 0.45f : 0.3f);
+    }
+};
+
 struct FCoreChapterOneSight
 {
     // One short attempt at the piece that cut off sight. Sound and squad marks aren't visual contact.
