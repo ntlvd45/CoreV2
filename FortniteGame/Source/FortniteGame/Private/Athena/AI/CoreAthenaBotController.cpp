@@ -4694,6 +4694,17 @@ void FCoreAthenaBotController::UpdateCurrentTarget(float Now)
         }
         bHasStandingCandidate = bHasStandingCandidate || !bDowned;
         float Sorted = Distance + (bDowned ? 2000.0f : 0.0f) + (OtherBot ? 1500.0f : 0.0f);
+        // Focus the same opponent only if a nearby squadmate is actually engaging it.
+        // Keep the normal sight cone and line-of-sight shortlist, and don't distract a rescuer.
+        if (Manager->UseChapterOneDecisions() && !bWarmup && !bTeammateDown && !bDowned && Distance > 1200.0f
+            && Now - LastHurtTime > 1.0f && Algo::AnyOf(SquadBots, [&](const FCoreAthenaBotController* Mate)
+            {
+                return Mate->ShotAtTarget.Get() == Other && Mate->GetCurrentTarget() == Other && Mate->HasTargetInSight()
+                    && !Mate->IsDBNO() && FCoreChapterOneSquad::Supporting(Dist2D(Location, Mate->LastKnownPosition), Now - Mate->LastShotAtTime);
+            }))
+        {
+            Sorted = FCoreChapterOneSquad::FocusDistance(Sorted, AIBotSkills.SkillLevel);
+        }
         Sorted *= Other == Previous ? 0.7f : 1.0f;
         Candidates.Add({ Other, Sorted, bDowned });
     }
@@ -4798,10 +4809,10 @@ void FCoreAthenaBotController::UpdateCurrentTarget(float Now)
 
     if (!NewTarget && (SquadBots.Num() > 0 || SquadPlayers.Num() > 0))
     {
-        if (AFortPawn* const Marked = FindMarkedEnemy(SquadBots, SquadPlayers, Now); Marked && (!bTeammateDown || (LocationOf(Marked) - Location).Size() < ReviveEngageRange))
+        if (AFortPawn* const Marked = FindMarkedEnemy(SquadBots, SquadPlayers, Now); Marked && (!bTeammateDown || (MarkedEnemyLocation - Location).Size() < ReviveEngageRange))
         {
             NewTarget = Marked;
-            SetLastKnownPosition(Marked, LocationOf(Marked), RollWithDeviation(Perception.ThreatLKPForgetTime, Perception.ThreatLKPForgetTimeDeviation) + Perception.AdditionalMarkedEnemyLKPForgetTime,
+            SetLastKnownPosition(Marked, MarkedEnemyLocation, RollWithDeviation(Perception.ThreatLKPForgetTime, Perception.ThreatLKPForgetTimeDeviation) + Perception.AdditionalMarkedEnemyLKPForgetTime,
                 RollWithDeviation(Perception.ThreatLKPForgetDistance, Perception.ThreatLKPForgetDistanceDeviation) + Perception.AdditionalMarkedEnemyLKPForgetDistance, Now);
         }
     }
@@ -4905,9 +4916,10 @@ AFortPawn* FCoreAthenaBotController::FindMarkedEnemy(const TArray<FCoreAthenaBot
     }
     const FCoreAthenaBotPerceptionSkills& Perception = AIBotSkills.Perception;
     const FVector Location = LocationOf(Pawn);
-    const auto CanHelpAgainst = [&](AFortPawn* Enemy)
+    const auto CanHelpAgainst = [&](AFortPawn* Enemy, const FVector* Report = nullptr)
     {
-        return Enemy && !Enemy->bIsDying && !Enemy->IsPendingKill() && !Enemy->bIsDBNO && Manager->TeamOfPawn(Enemy) != Team && (LocationOf(Enemy) - Location).Size() < MarkedEnemyHelpRange;
+        return Enemy && !Enemy->bIsDying && !Enemy->IsPendingKill() && !Enemy->bIsDBNO && Manager->TeamOfPawn(Enemy) != Team
+            && ((Report ? *Report : LocationOf(Enemy)) - Location).Size() < MarkedEnemyHelpRange;
     };
     if (MarkedEnemyReactTime > 0.0f)
     {
@@ -4915,17 +4927,23 @@ AFortPawn* FCoreAthenaBotController::FindMarkedEnemy(const TArray<FCoreAthenaBot
         {
             return nullptr;
         }
+        const bool bSnapshot = Manager->UseChapterOneDecisions();
+        const bool bExpired = bSnapshot && !FCoreChapterOneSquad::FreshReport(MarkedEnemyReactTime, Now);
         MarkedEnemyReactTime = 0.0f;
         AFortPawn* const Enemy = MarkedEnemy.Get();
-        if (!CanHelpAgainst(Enemy) || !bHelpOnMarkedEnemy)
+        if (bExpired || !bHelpOnMarkedEnemy || !CanHelpAgainst(Enemy, bSnapshot ? &MarkedEnemyLocation : nullptr))
         {
             return nullptr;
+        }
+        if (!bSnapshot)
+        {
+            MarkedEnemyLocation = LocationOf(Enemy);
         }
         static int32_t Logged = 0;
         if (Logged++ < 60)
         {
             UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: %s helps its squad against %s %.0f m away"), *BotName, *NameOf(reinterpret_cast<UObject*>(static_cast<APlayerState*>(Enemy->PlayerState))),
-                (LocationOf(Enemy) - Location).Size() / 100.0f);
+                (MarkedEnemyLocation - Location).Size() / 100.0f);
         }
         return Enemy;
     }
@@ -4960,6 +4978,11 @@ AFortPawn* FCoreAthenaBotController::FindMarkedEnemy(const TArray<FCoreAthenaBot
     if (Marked)
     {
         MarkedEnemy = Marked;
+        // The squad reports a position once. A delayed reaction mustn't track a player through cover.
+        if (Manager->UseChapterOneDecisions())
+        {
+            MarkedEnemyLocation = LocationOf(Marked);
+        }
         MarkedEnemyReactTime = Now + RollWithDeviation(Perception.EnemyMarkedReactionTime, Perception.EnemyMarkedReactionDeviation);
         NextEnemyMarkerTime = Now + RollWithDeviation(Perception.EnemyMarkingDelay, Perception.EnemyMarkingDelayDeviation);
         bHelpOnMarkedEnemy = FMath::FRand() < Perception.ChanceToHelpOnMarkedEnemy;

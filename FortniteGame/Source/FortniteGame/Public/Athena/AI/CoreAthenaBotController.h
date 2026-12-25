@@ -1649,6 +1649,7 @@ private:
     // FindMarkedEnemy: the enemy last marked, when the bot has taken it in (0 once it has acted on it), whether it helps,
     // and when it listens for the next mark.
     TWeakObjectPtr<AFortPawn> MarkedEnemy;
+    FVector MarkedEnemyLocation;
     float MarkedEnemyReactTime = 0.0f;
     float NextEnemyMarkerTime = 0.0f;
     bool bHelpOnMarkedEnemy = false;

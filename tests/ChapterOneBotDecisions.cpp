@@ -5,6 +5,22 @@
 
 using Rules = FCoreChapterOneBotDecisions;
 
+static void TestSquadSupport()
+{
+    using Squad = FCoreChapterOneSquad;
+    static_assert(Squad::FreshReport(10, 10.1f));
+    static_assert(!Squad::FreshReport(10, 12));
+    static_assert(!Squad::FreshReport(10, 9));
+    static_assert(Squad::Supporting(800, 0.7f));
+    static_assert(!Squad::Supporting(4000, 0.1f));
+    static_assert(!Squad::Supporting(600, 1.6f));
+    static_assert(!Squad::Supporting(600, -1));
+    static_assert(Squad::FocusDistance(3000, 2300) == 2400);
+    static_assert(Squad::FocusDistance(3000, 600) == 3000);
+    static_assert(Squad::FocusDistance(1300, 2300) == 1200);
+    static_assert(Squad::FocusDistance(900, 2300) == 900);
+}
+
 static void TestCoverHealing()
 {
     using Healing = FCoreChapterOneHealing;
@@ -248,6 +264,7 @@ int main()
     }
     std::puts("Ramp turns: 80 bearings, skill, materials, health, height and landing bounds passed.");
     TestSquadLoot();
+    TestSquadSupport();
     TestCoverHealing();
     TestRifleBursts();
     TestStrafing();

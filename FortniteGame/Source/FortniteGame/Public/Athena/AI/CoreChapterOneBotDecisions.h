@@ -2,6 +2,30 @@
 
 #include <stdint.h>
 
+struct FCoreChapterOneSquad
+{
+    static constexpr bool FreshReport(float Due, float Now)
+    {
+        return Now >= Due && Now - Due <= 1.5f;
+    }
+
+    static constexpr bool Supporting(float Separation, float SinceShot)
+    {
+        return Separation <= 3500.0f && SinceShot >= 0.0f && SinceShot <= 1.5f;
+    }
+
+    static constexpr float FocusDistance(float SortedDistance, float Skill)
+    {
+        // A shared target wins close calls, never pulling a bot off a point-blank threat.
+        if (Skill < 1000.0f || SortedDistance <= 1200.0f)
+        {
+            return SortedDistance;
+        }
+        const float Weighted = SortedDistance * (Skill >= 2000.0f ? 0.8f : 0.9f);
+        return Weighted < 1200.0f ? 1200.0f : Weighted;
+    }
+};
+
 struct FCoreChapterOneHealing
 {
     // Behind defensive cover only. A recent sighting is needed for the cover trace and a
