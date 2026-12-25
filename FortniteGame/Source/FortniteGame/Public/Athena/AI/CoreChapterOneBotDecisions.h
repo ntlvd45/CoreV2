@@ -2,6 +2,24 @@
 
 #include <stdint.h>
 
+// A top-up can be abandoned sooner than an empty gun can be put away.
+// Times are seconds. Distances are in Unreal units (cm).
+struct FCoreChapterOneReload
+{
+    static constexpr bool UnderPressure(float Skill, float Distance, float VisibleFor, float Remaining)
+    {
+        const bool bExperienced = Skill >= 2000.0f;
+        return Skill >= 1000.0f && Distance <= (bExperienced ? 1800.0f : 1200.0f)
+            && VisibleFor >= (bExperienced ? 0.18f : 0.35f) && Remaining > 0.35f;
+    }
+
+    static constexpr bool CanUse(int32_t Loaded, float Distance, float MaxRange, float Cooldown, float Draw, float Remaining)
+    {
+        // Leave a margin so the bot doesn't cancel just before the magazine would have filled.
+        return Loaded > 0 && Distance <= MaxRange && Cooldown + 0.1f < Remaining && Draw + 0.1f < Remaining;
+    }
+};
+
 // Decisions for the Core backport only. The manager has already ruled out native Phoebe.
 struct FCoreChapterOneBotDecisions
 {

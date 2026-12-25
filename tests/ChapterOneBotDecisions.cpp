@@ -5,6 +5,25 @@
 
 using Rules = FCoreChapterOneBotDecisions;
 
+static void TestReloadUnderPressure()
+{
+    using Reload = FCoreChapterOneReload;
+    // A beginner finishes the reload. At the same distance a better player reacts sooner.
+    static_assert(!Reload::UnderPressure(650, 400, 1, 2));
+    static_assert(!Reload::UnderPressure(1300, 900, 0.2f, 2));
+    static_assert(Reload::UnderPressure(2300, 900, 0.2f, 2));
+    static_assert(!Reload::UnderPressure(1300, 1500, 1, 2));
+    static_assert(Reload::UnderPressure(1300, 900, 0.4f, 2));
+    static_assert(!Reload::UnderPressure(3000, 800, 1, 0.2f));
+    static_assert(!Reload::UnderPressure(3000, 800, -1, 2));
+    // Keep a useful round in hand. A long swap should never replace a nearly full reload.
+    static_assert(Reload::CanUse(1, 900, 900, 0.1f, 0.25f, 0.7f));
+    static_assert(!Reload::CanUse(0, 900, 900, 0.1f, 0.25f, 0.7f));
+    static_assert(!Reload::CanUse(1, 901, 900, 0.1f, 0.25f, 0.7f));
+    static_assert(!Reload::CanUse(1, 900, 900, 1, 0.25f, 0.7f));
+    static_assert(!Reload::CanUse(1, 900, 900, 0, 0.75f, 0.7f));
+}
+
 static void TestLanding()
 {
     using Landing = FCoreChapterOneLanding;
@@ -122,6 +141,7 @@ int main()
     }
     std::puts("Ramp turns: 80 bearings, skill, materials, health, height and landing bounds passed.");
     TestSquadLoot();
+    TestReloadUnderPressure();
     TestLanding();
     static_assert(!Rules::Enabled(0, true, false, false));
     static_assert(!Rules::Enabled(3541083, true, false, false)); // 1.2 has no Battle Royale.

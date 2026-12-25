@@ -4824,6 +4824,10 @@ void FCoreAthenaBotController::UpdateCurrentTarget(float Now)
                 reinterpret_cast<UObject*>(static_cast<APlayerState*>(NewTarget->PlayerState)) : reinterpret_cast<UObject*>(NewTarget)), (LocationOf(NewTarget) - Location).Size() / 100.0f);
         }
     }
+    if (bInSight && (!bHasVisualLineOfSightOnTarget || NewTarget != Previous))
+    {
+        TargetVisibleSince = Now;
+    }
     bHasVisualLineOfSightOnTarget = bInSight;
     if (NewTarget && bInSight)
     {
@@ -5577,6 +5581,66 @@ void FCoreAthenaBotController::CancelReload()
     ReloadUntil = 0.0f;
 }
 
+void FCoreAthenaBotController::ReactDuringReload(float Now)
+{
+#if WITH_SERVER_CODE
+    AFortPawn* Target = CurrentTarget.Get();
+    if (!Target || Target->bIsDying || Target->bIsDBNO || !bHasVisualLineOfSightOnTarget || Now < NextReloadCheck)
+    {
+        return;
+    }
+    const float Distance = (LocationOf(Target) - LastKnownPosition).Size();
+    const float Remaining = ReloadUntil - Now;
+    if (!FCoreChapterOneReload::UnderPressure(AIBotSkills.SkillLevel, Distance, Now - TargetVisibleSince, Remaining))
+    {
+        return;
+    }
+
+    // The magazine and reserve change only on completion. Cancelling leaves the rounds we actually had.
+    NextReloadCheck = Now + 0.25f;
+    const auto CanUse = [&](const FCoreAthenaBotWeapon& Gun, float Draw)
+    {
+        return Gun.Type != ECoreAthenaBotWeaponType::Launcher && Gun.Type != ECoreAthenaBotWeaponType::Sniper
+            && FCoreChapterOneReload::CanUse(Gun.LoadedAmmo, Distance, Gun.MaxAttackRange, Gun.ReadyTime - Now, Draw, Remaining);
+    };
+    if (CanUse(WeaponList[EquippedIndex], FMath::Max(EquipReadyTime - Now, 0.2f)))
+    {
+        CancelReload();
+        NextShotTime = FMath::Max(NextShotTime, Now + 0.2f);
+        NextWeaponSwitch = FMath::Max(NextWeaponSwitch, Now + 0.8f);
+        return;
+    }
+
+    // A close push can make a previously sensible reload unsafe. Consider only loaded backups.
+    // EquipWeapon also applies the actual draw time. Budget a longer swap than the normal 0.4 s minimum.
+    int32_t Backup = -1;
+    float Best = -1.0f;
+    for (int32_t Index = 0; Index < WeaponList.Num(); ++Index)
+    {
+        const FCoreAthenaBotWeapon& Gun = WeaponList[Index];
+        if (Index != EquippedIndex && CanUse(Gun, 0.75f))
+        {
+            const float Score = GetWeaponEffectiveness(Gun, Distance);
+            if (Score > Best)
+            {
+                Backup = Index;
+                Best = Score;
+            }
+        }
+    }
+    if (Backup >= 0)
+    {
+        EquipWeapon(Backup);
+        if (EquippedIndex == Backup)
+        {
+            NextWeaponSwitch = Now + 3.0f;
+            NextShotTime = FMath::Max(NextShotTime, Now + 0.4f);
+            ++WeaponSwitches;
+        }
+    }
+#endif
+}
+
 void FCoreAthenaBotController::ManageWeapon(float Now)
 {
 #if WITH_SERVER_CODE
@@ -5623,6 +5687,10 @@ void FCoreAthenaBotController::ManageWeapon(float Now)
                 Weapon->ForceNetUpdate();
                 ++Reloads;
             }
+        }
+        else if (State == ECoreAthenaBotState::Landed && Manager->UseChapterOneDecisions())
+        {
+            ReactDuringReload(Now);
         }
         return;
     }

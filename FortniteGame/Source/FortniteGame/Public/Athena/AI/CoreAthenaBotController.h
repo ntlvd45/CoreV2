@@ -885,6 +885,7 @@ private:
     void EquipWeapon(int32_t Index);
     // The held weapon's reload: its stats row's ReloadTime (less for a partial individual-bullet reload).
     void StartReload(float Now);
+    void ReactDuringReload(float Now);
     void CancelReload();
     // In a fight: an enemy in sight, or hurt in the last few seconds (outside the storm).
     bool IsInCombat(float Now) const;
@@ -1186,6 +1187,8 @@ private:
     // Reload and weapon choice: the weapon being reloaded, the last weapon change, and when the bot was last hurt.
     int32_t ReloadIndex = -1;
     float NextWeaponSwitch = 0.0f;
+    float TargetVisibleSince = 0.0f;
+    float NextReloadCheck = 0.0f;
     float LastHurtTime = -100.0f;
     float LastHealthShield = -1.0f;
     int32_t Reloads = 0;
