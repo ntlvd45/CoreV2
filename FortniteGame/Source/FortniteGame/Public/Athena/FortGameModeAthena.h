@@ -181,7 +181,7 @@ public:
     bool HasTeammateInMatch(const AController* Controller);
     // The alive players on each team (3.2's int32 TeamAlivePlayers[100], index: the team less HumanPvP_Team1), as
     // AddToAlivePlayers and RemoveFromAlivePlayers count them; TeamsLeft follows its teams above 0.
-    // From 14.20 (CL-14384759) a TArray<int32> with the same index (AddToAlivePlayers 0x1FE13F0), which InitializeTeams
+    // From 14.20 (CL-14354056) a TArray<int32> with the same index (AddToAlivePlayers 0x1FE13F0), which InitializeTeams
     // (0x1FFD020) makes as long as the playlist has teams.
     static bool HasTeamAlivePlayers() { return Member_TeamAlivePlayers.IsAvailable() || Member_TeamAlivePlayersArray.IsAvailable(); }
     int32_t GetNumTeamAlivePlayers() const;
@@ -292,6 +292,15 @@ public:
     // Whether a mutator of the game mode has the place of a team that just went out wait for the match's end
     // (AFortAthenaMutator::FortGameModeAthena_ShouldDeferPlayerTeamPlacementOnPawnDied). The name is Core's.
     bool ShouldDeferPlayerTeamPlacementOnPawnDied(AController* Controller) const;
+    // The game state's phase is EndGame or later. The name is Core's.
+    bool IsInEndGamePhase() const;
+    // Core's, for the modes whose end is stripped (Payload, Knockout): the winners take place 1 and every other team still
+    // without one place 2, as the build's own modes do with StartEndGamePhaseTeam and GrantLossToAllRemainingTeams, then
+    // the end game phase starts. Nothing in a match that has ended (StartEndGamePhase has no guard and would replace the
+    // winner). No winners: nobody wins. False when the match didn't end here.
+    bool EndMatchForTeams(const TArray<uint8_t>& WinningTeams);
+    // Core's: Placement for each team with a player still here and no place yet. A team whose players all left alive gets none.
+    void PlaceRemainingTeams(int32_t Placement);
     // RemoveFromAlivePlayers' own first question (12.50+; 21.40 0x148FD7850, 12.61 0xFFFF80099A97DA70): unless the cause
     // is Banhammer, RemovedFromGame, LoggedOut, TeamSwitchSuicide or WonMatch, the game mode's mutators, active or not,
     // the first 2 answer (AFortAthenaMutator::FortGameModeAthena_ShouldRemoveFromAlivePlayers); true by default and on
@@ -408,6 +417,9 @@ public:
     // so its report goes out even if they leave before their team has a place. bOut false: they are back in it (rebooted).
     // 11.00+.
     void NotePlayerOut(AFortPlayerControllerAthena* Controller, bool bOut = true);
+    // Core's: the game session and match, as every report names them (",\"sessionId\":...", for the end of a JSON object):
+    // the backend tells by them another server's or an earlier match's reports of the same player.
+    static FString MatchSourceJson();
     // Core's: what else a player's match gives their profiles (its catches, its challenge progress), kept as the match's
     // results are and sent again until the backend has it. SendPlayerProgress sends it; KeepPlayerProgress takes over what
     // the game sent at Sent and got no answer to, and is false for a backend that would count it twice.

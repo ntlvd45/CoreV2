@@ -17,6 +17,7 @@ struct FGameplayTagContainer;
 class AAIController;
 class AActor;
 class APlayerState;
+class ABuildingActor;
 class ABuildingContainer;
 class AAthenaCapturePoint;
 class AFortAthenaSupplyDrop;
@@ -111,6 +112,15 @@ struct FCoreAthenaBotBuildingSkills
     float OffensiveDelayBetweenBuilds = 20.0f;
 };
 
+// The kinds of noise the bots tell apart, by the hearing sense's noise tags: WeaponFiring, ProjectileExplosion, and any
+// other or none (footsteps).
+enum class ECoreAthenaBotNoise : uint8_t
+{
+    Default,
+    WeaponFiring,
+    ProjectileExplosion,
+};
+
 // 21.40's UFortAthenaAIBotPerceptionSkillSet sight and threat-memory terms (FScalableFloats on Phoebe_SkillSets rows,
 // keyed by the bot's skill) and its AlertLevelConfigs' sight configs (UFortAthenaAIBotAlertLevelConfig: one for Unaware,
 // one for AlertedAndUp), read once per bot in InitializeSkills. The defaults are 11.40's rows at skill 1333 (level 5).
@@ -139,14 +149,16 @@ struct FCoreAthenaBotPerceptionSkills
     float EnemyMarkingDelayDeviation = 2.4f;
     float AdditionalMarkedEnemyLKPForgetTime = 5.0f;
     float AdditionalMarkedEnemyLKPForgetDistance = 5000.0f;
-    // A shot it hears: taken in this long after, placed up to MaxHearingLocationError to the side of where it was fired. The
-    // shots of one enemy add up (WeaponFiringLoudness, at most one per WeaponFiringLoudnessIgnoreTime): at the Alerted limit
-    // the bot has a last known position of them, renewed at the LKP limit.
+    // A noise it hears: taken in this long after, placed up to MaxHearingLocationError to the side of where it was made. The
+    // noises of one enemy add up, each kind by its loudness and at most once per its ignore time (Default: footsteps): at the
+    // Alerted limit the bot has a last known position of them, renewed at the LKP limit.
     float HearingReactionTime = 0.08f;
     float HearingRandomDeviation = 0.05f;
     float MaxHearingLocationError = 690.0f;
     float WeaponFiringLoudness = 100.0f;
     float WeaponFiringLoudnessIgnoreTime = 0.4f;
+    float ExplosionLoudness = 300.0f;
+    float DefaultLoudness = 20.0f;
     float AlertedAccumulatedLoudnessLimit = 250.0f;
     float LKPAccumulatedLoudnessLimit = 300.0f;
     // UAISenseConfig_Sight's SightRadius, LoseSightRadius and PeripheralVisionAngleDegrees per alert level.
@@ -182,6 +194,8 @@ struct FCoreAthenaBotAimingSkills
     // How often the aim-down-sights choice is rolled again (TargetingUpdateInterval +- TargetingUpdateIntervalMaxDeviation).
     float TargetingUpdateInterval = 0.5f;
     float TargetingUpdateIntervalMaxDeviation = 0.3f;
+    // How often a thrown grenade is aimed at the target's feet instead of its body (ChanceToAimAtTargetFeet.Throwable).
+    float ThrowableChanceToAimAtTargetFeet = 0.55f;
     // FDigestedTrackingOffsetModifiers of the bracket (FTrackingOffsetModifierInfo MinSkill-MaxSkill) the bot's skill falls
     // in: for each ETrackingOffsetModifierCurve (Default, CombatStart, TargetLowHealthThreshold), the running total of the
     // curve's ten weights, bucket i drawing an error of i*10% to i*10+10% of the weapon's MaxTrackingOffsetError.
@@ -212,6 +226,18 @@ struct FCoreAthenaBotEvasiveManeuversSkills
     float JumpMaxDistance = 2220.0f;
 };
 
+// 21.40's UFortAthenaAIBotEmoteDigestedSkillSet, its DanceOnKill terms (Phoebe_SkillSets' Phoebe.Skill.emotes rows). The
+// defaults are 12.60's rows, flat at every skill.
+struct FCoreAthenaBotEmoteSkills
+{
+    float DanceOnKillMaxDistance = 4000.0f;
+    float DanceOnKillMaxTime = 8.0f;
+    // At least this long from one roll of the chance to the next.
+    float DanceOnKillMinTime = 20.0f;
+    float DanceOnKillChanceToDanceOnBots = 0.1f;
+    float DanceOnKillChanceToDanceOnPlayers = 0.1f;
+};
+
 // 11.40's FDigestedRangedWeaponSkill: one weapon category's FRangedWeaponSkill of AI_skill_phoebe_bot_rangeAttack
 // (FScalableFloats on Phoebe_SkillSets' Phoebe.Skill.RangeAttack rows), at the bot's skill. The defaults are the Default
 // category's rows at skill 1333 (level 5).
@@ -240,6 +266,8 @@ enum class ECoreAthenaBotRangedWeaponCategory : uint8_t
     Sniper,
     Minigun,
     GrenadeLauncher,
+    // phoebe.weapon.throwable: a category of its own beside phoebe.weapon.ranged.*.
+    Throwable,
     Count,
 };
 
@@ -256,6 +284,7 @@ struct FCoreAIBotSkills
     FCoreAthenaBotRangedWeaponSkill RangedWeaponSkills[static_cast<int32_t>(ECoreAthenaBotRangedWeaponCategory::Count)];
     FCoreAthenaBotBuildingSkills Building;
     FCoreAthenaBotEvasiveManeuversSkills EvasiveManeuvers;
+    FCoreAthenaBotEmoteSkills Emotes;
     // AI_skill_phoebe_bot_healing (UFortAthenaAIBotHealingSkillSet): each HealthItems / ShieldItems entry's
     // UseItemResourceThreshold, under which the items its ItemTags list are used (FCoreAthenaBotConsumable's
     // HealthItemsEntries / ShieldItemsEntries say which entries list an item). Entry 0 is the lowest, under which every
@@ -491,6 +520,30 @@ struct FCoreAthenaBotConsumable
     // for an item no entry lists (a build whose items carry none of those tags), which keeps Core's own choice.
     uint8_t HealthItemsEntries = 0;
     uint8_t ShieldItemsEntries = 0;
+    // The Slurp Juice: what it restores in all, health first and shield with what is left, a tick at a time after it is
+    // drunk (0 for the others). Health and Shield are both that much: it can go to either.
+    float OverTime = 0.0f;
+    float AmountPerTick = 1.0f;
+    float TickRate = 0.5f;
+};
+
+// An explosive the bots throw (the grenade, the clinger), from its definition's projectile and its fire ability's
+// blueprint defaults (GA_Athena_Grenade_WithTrajectory).
+struct FCoreAthenaBotThrowable
+{
+    UFortWeaponItemDefinition* ItemDefinition = nullptr;
+    int32_t MaxStackSize = 1;
+    // The effect container of its explosion (FindExplosionDamageTag).
+    FName ExplodeTag;
+    // CalcGrenadeSpeedFromPitch: GrenadeSpeedMin to GrenadeSpeedMax over MinSpeedPitch to MaxSpeedPitch.
+    float GrenadeSpeedMin = 0.0f;
+    float GrenadeSpeedMax = 0.0f;
+    float MinSpeedPitch = -35.0f;
+    float MaxSpeedPitch = 35.0f;
+    float GravityScale = 1.0f;
+    float MaxTossPitch = 80.0f;
+    // Where it leaves the hand, from the pawn's location along its yaw.
+    FVector GrenadeTargetingOriginOffset = FVector(12.0f, 20.0f, 70.0f);
 };
 
 class FCoreAthenaBotController
@@ -525,8 +578,8 @@ public:
     AFortPawn* GetCurrentTarget() const { return CurrentTarget.Get(); }
     // How far a shot of the gun is heard, 0 for what makes no noise.
     static float GetFiringNoiseRange(UFortWeaponItemDefinition* Definition);
-    // 21.40's HandleStimulusActors for a WeaponFiring noise: SourceActor, an enemy, fired within hearing at SourceLocation.
-    void HandleFiringNoise(AFortPawn* SourceActor, const FVector& SourceLocation, float Now);
+    // 21.40's HandleStimulusActors for a noise: SourceActor, an enemy, made it within hearing at SourceLocation.
+    void HandleNoise(ECoreAthenaBotNoise Noise, AFortPawn* SourceActor, const FVector& SourceLocation, float Now);
     bool HasTargetInSight() const { return CurrentTarget.Get() && bHasVisualLineOfSightOnTarget; }
     AFortPawn* GetHuntTarget() const { return Goal == ECoreAthenaBotGoal::Hunt ? HuntTarget.Get() : nullptr; }
     int32_t GetNextPOI() const { return NextPOI; }
@@ -619,7 +672,11 @@ public:
     bool IsInMatch() const { return IsAlive() || IsRespawnPending(); }
     void RespawnPlayerAfterDeath(float Now);
     static constexpr float RespawnDelay = 10.0f;
-    void AddKill();
+    void AddKill(bool bVictimIsBot);
+    // The end of the match: the bot lets go of the trigger, the item, the pickaxe and the pieces it had in mind and stands
+    // still; one of the winners owes a dance. TickVictoryEmote plays it (Core's: players do); true while it is still owed.
+    void OnMatchEnded(float Now);
+    bool TickVictoryEmote(float Now);
 
     // The bus: where the bot lands (FCoreAthenaBotManager::AssignLandingSpots picks a named location or a
     // loot-rich spot near the bus's path) and when it jumps to get there.
@@ -655,6 +712,10 @@ public:
 
     // A healing or shield item's values, or null for anything else (cached per item).
     static const FCoreAthenaBotConsumable* GetConsumableInfo(UFortItemDefinition* Definition);
+    // A throwable explosive's values, or null for anything else (cached per item).
+    static const FCoreAthenaBotThrowable* GetThrowableInfo(UFortItemDefinition* Definition);
+    // Reads (and keeps loaded) the throwables the match's loot tables give, so that none loads in the middle of a match.
+    static void PreloadThrowables();
     // Loads what the bots use later (the emotes, their animations and the emote ability) up front, so no bot's first
     // use of one loads it in the middle of a match.
     static void PreloadAssets();
@@ -789,6 +850,8 @@ private:
     // the storm caught them, and died in it): in the storm already, or outside the next circle with no more time before
     // the storm finishes closing in than it takes to run there. A fight on the way is still taken, moving inwards.
     bool ShouldHeadForSafeZone(float Now) const;
+    // The same with SpareTime to spare on the way in.
+    bool ShouldHeadForSafeZone(float Now, float SpareTime) const;
     // 21.40's SafeLocationCheckInputData: what the check of a destination needs, worked out once for all of a search's.
     struct SafeLocationCheckInputData
     {
@@ -910,13 +973,32 @@ private:
     // Whether the heal under way breaks off: the bot was hit since it began, or an enemy in sight is within 60 m or shoots
     // its way (Core's). One far off that does neither doesn't stop it, as it wouldn't a player.
     bool ShouldBreakOffHeal();
+    // Whether an enemy keeps it from starting one: hurt in the last 4 s, or one in sight within the same 60 m.
+    bool IsHealThreatened(float Now) const;
     // An enemy close by in sight (20 m), or hurt in the last 2 s: what stops a revive.
     bool IsUnderThreat(float Now) const;
     bool IsReviveThreat(float Now) const;
     // 21.40's UFortAthenaAIBotEvaluator_Heal: out of combat, a bandage, medkit, shield potion or Chug Jug the bot
     // carries, held for the item's use time. True while the bot is using one.
     bool Heal(float Now, bool bQuickCover = false);
+    // Puts away the item in use or about to be thrown.
     void CancelHeal();
+    // Back to a gun (WeaponIndex, with ammo for one), or the pickaxe, after an item was in the bot's hands.
+    void EquipAfterItem(int32_t WeaponIndex);
+    // Phoebe's bots take a throwable out like a gun, for the range the inventory skill set gives it (EquipWeaponInfo:
+    // phoebe.weapon.throwable on the MidRange row), and throw at the range attack skill set's Throwable delays. Core's
+    // bot throws one and goes back to its gun until the next is due. StartThrow: an armed bot with its target in sight at
+    // that range takes one out; TickThrow: it faces the arc, throws and puts the hand down. True while it does.
+    bool StartThrow(float Now, AFortPawn* Target, float Distance);
+    bool TickThrow(float Now);
+    void CancelThrow();
+    // The throw that comes down on the target from where the bot stands: false when it is out of reach, something is in the
+    // arc's way, or a player of its team is where it comes down.
+    bool AimThrow(const FCoreAthenaBotThrowable& Throwable, AFortPawn* Target, FVector& OutStart, FVector& OutDirection, float& OutSpeed) const;
+    // Throwables it has no slot left for (five, a player's: guns, healing items, one kind of throwable) go on the floor.
+    void DropThrowableOverSlots();
+    // The Slurp Juice at work (FCoreAthenaBotConsumable::OverTime): this frame's ticks.
+    void TickHealOverTime(float Now);
     // In the storm with too little health left for the way out of it: OutDamagePerSecond is what the storm takes meanwhile.
     bool NeedsHealInStorm(float Now, float& OutDamagePerSecond) const;
     // Low on health with nothing that heals it: the nearest healing item on the floor within 40 m comes before the rest
@@ -993,6 +1075,16 @@ private:
     AFortPlayerPawnAthena* GetReviveTargetPawn() const;
     bool IsBeingRevivedByOther(AFortPlayerPawnAthena* Downed, float ApproachTime = -1.0f) const;
     bool StayWithTeam(float Now, bool bPlayerOnly = false);
+    // 8.30 to 10.40: a bot on a player's team picks up its eliminated players' Reboot Cards and brings them back at a
+    // Reboot Van, out of a fight and ahead of the storm. One bot of the squad goes for a card or for the van
+    // (GetRebootTarget, the one it is busy with).
+    bool RebootTeammate(float Now);
+    ABuildingActor* GetRebootTarget(float Now) const;
+    // A bot on a player's team brings a player close by what they lack and it can spare (a gun, ammo, healing), out of a
+    // fight, and drops it at their feet as a player does.
+    bool ShareWithTeammate(float Now);
+    // What it would give Player: the item, how many, and a gun's place in WeaponList (else -1).
+    UFortItemDefinition* ChooseItemToShare(AFortPlayerPawnAthena* Player, int32_t& OutCount, int32_t& OutWeaponIndex);
     // A bot in a player's squad goes to the map marker one of its players placed (FCoreAthenaBotManager::
     // GetSquadMapMarker), out of a fight, healing, reviving and the storm, takes what lies close by there, then plays on
     // from there until the marker is moved. One in the storm is left until the circle reaches it.
@@ -1062,7 +1154,7 @@ private:
     bool GiveItem(UFortItemDefinition* Definition, int32_t Count, int32_t LoadedAmmo);
     // An item dropped where the bot stands, as a player drops it (a weapon with its magazine). A death drop is tossed onto
     // DeathSpot, its spot around the body (AFortPlayerControllerAthena::GetInventoryDropSpots).
-    void DropItem(UFortItemDefinition* Definition, int32_t Count, int32_t LoadedAmmo, const FVector* DeathSpot = nullptr);
+    AFortPickup* DropItem(UFortItemDefinition* Definition, int32_t Count, int32_t LoadedAmmo, const FVector* DeathSpot = nullptr);
     void DropInventory();
     // What the bot holds, in the bot's own replicated AFortInventory (AFortAthenaAIBotController::Inventory, Net from
     // 8.20): the inventory its controller hands out as the inventory owner it is (Core restores that
@@ -1127,7 +1219,9 @@ private:
     // at, as the game passes its trace's. bForShow (the warmup brawl, #452): the rocket carries none of the effects, so it
     // flies and goes off without hurting anyone. False for a weapon that traces its shots, or where a piece is missing
     // (Core's traced shot is used then).
-    bool FireProjectile(AFortWeapon* Weapon, const FVector& Start, const FVector& Direction, AActor* HomingTarget, bool bForShow = false);
+    // Throwable: a throwable's throw, at ThrowSpeed under its own gravity, with its ability's explosion containers.
+    bool FireProjectile(AFortWeapon* Weapon, const FVector& Start, const FVector& Direction, AActor* HomingTarget, bool bForShow = false, const FCoreAthenaBotThrowable* Throwable = nullptr,
+        float ThrowSpeed = 0.0f);
     // The weapon's own fire: its primary fire ability (PrimaryAbilitySpecHandle), activated on the bot's ability system
     // as a player's input does, so the shot, its ammo, its hit and its effects are the game's. False when it didn't
     // activate (Core's shot is used then).
@@ -1186,6 +1280,24 @@ private:
     UFortItemDefinition* HealingItem = nullptr;
     float HealUntil = 0.0f;
     float HealStartTime = 0.0f;
+    // The throwables carried (one kind), the one in its hands, since when, whether it aims at the feet, when it leaves the
+    // hand (0 until the arm goes up) and when the hand is down again (0 until it left), and the earliest next throw.
+    TMap<UFortItemDefinition*, int32_t> Throwables;
+    UFortItemDefinition* ThrowingItem = nullptr;
+    float ThrowStartTime = 0.0f;
+    bool bThrowAtFeet = false;
+    float ThrowReleaseTime = 0.0f;
+    float ThrowEndTime = 0.0f;
+    float NextThrowTime = 0.0f;
+    int32_t Throws = 0;
+    // The held weapon's guid of each kind, not its inventory item's (SpectatorConsumableGuids): the last one thrown takes
+    // the item out, and the explosion's damage still reads the weapon.
+    TMap<UFortItemDefinition*, FGuid> ThrowableWeaponGuids;
+    // The Slurp Juice at work: what it has left to give, the next tick, and its ticks.
+    float HealOverTimeLeft = 0.0f;
+    float NextHealOverTimeTick = 0.0f;
+    float HealOverTimeAmount = 1.0f;
+    float HealOverTimeTickRate = 0.5f;
     // The heal under way was started in the storm (NeedsHealInStorm).
     bool bHealingInStorm = false;
     // The far enemy's gun and its magazine at the last look (ShouldBreakOffHeal): fewer rounds since is a shot.
@@ -1211,6 +1323,14 @@ private:
     float EmoteUntil = 0.0f;
     float NextEmoteTime = 0.0f;
     bool bDanceOnKill = false;
+    // DanceOnKill: the last elimination (where, when, whom) and the last roll of the chance.
+    FVector LastKillPosition;
+    float LastKillTime = -100.0f;
+    bool bLastKillWasABot = false;
+    float LastDanceOnKillRollTime = -100.0f;
+    float DanceOnKillUntil = 0.0f;
+    // When a winner dances (0: it doesn't, or it has).
+    float VictoryEmoteTime = 0.0f;
     int32_t Emotes = 0;
     float StrafeSign = 1.0f;
     float NextStrafeChange = 0.0f;
@@ -1344,6 +1464,24 @@ private:
     FCoreChapterOneReviveApproach ReviveApproach;
     TWeakObjectPtr<AFortPlayerPawnAthena> BlockedRevivePawn;
     float RetryReviveAt = 0.0f;
+    // RebootTeammate's card or van, the eliminated player whose component has the ids for the van, how close it got and
+    // when, when it was last at it, when the interaction it holds is done and when it looks for the next target.
+    TWeakObjectPtr<ABuildingActor> RebootTarget;
+    TWeakObjectPtr<AFortPlayerControllerAthena> RebootPlayer;
+    float RebootClosest = 0.0f;
+    float RebootClosestTime = 0.0f;
+    float LastRebootPursuit = 0.0f;
+    float RebootDoneAt = 0.0f;
+    float NextRebootCheck = 0.0f;
+    // The playlist hands out the weapons (GiveGrantedItem had one for this bot): Gun Game, Swap, Arsenal, a loadout.
+    bool bPlaylistGivesWeapons = false;
+    // ShareWithTeammate's player and since when it is on its way to them, whom it last gave something to, when, and what.
+    TWeakObjectPtr<AFortPlayerPawnAthena> SharePlayer;
+    float ShareStartTime = 0.0f;
+    float NextShareCheck = 0.0f;
+    TWeakObjectPtr<AFortPlayerPawnAthena> LastSharedPlayer;
+    TWeakObjectPtr<AFortPickup> LastSharedPickup;
+    float LastSharedTime = -1000.0f;
     // The downed pawn whose "being revived" state the bot's revive started (BeginReviveInteraction).
     TWeakObjectPtr<AFortPlayerPawnAthena> ReviveInteractionPawn;
     // The bot's pawn shows the revive's interaction animation (AFortPlayerPawn::StartItemInteractionAbility), which
@@ -1614,6 +1752,8 @@ private:
     bool bEmoting = false;
     bool bDanceStunned = false;
     float LastTargetInSightTime = -100.0f;
+    // LastTargetInSightTime, without what the bot only heard.
+    float LastTargetSeenTime = -100.0f;
     // How long the enemy last in sight is remembered once out of sight, and how far from its last known position (Phoebe's
     // ThreatLKP forget time and distance, rolled as it is seen).
     float TargetForgetTime = 16.0f;
@@ -1700,7 +1840,7 @@ private:
     float MarkedEnemyReactTime = 0.0f;
     float NextEnemyMarkerTime = 0.0f;
     bool bHelpOnMarkedEnemy = false;
-    // Epic's PerceivedSounds, the one enemy last heard: where the bot takes the shot for, when it heard it, how loud they
+    // Epic's PerceivedSounds, the one enemy last heard: where the bot takes the noise for, when it heard it, how loud they
     // add up to, and the look that way (where, from when, until when).
     TWeakObjectPtr<AFortPawn> HeardSoundSource;
     FVector HeardSoundLocation;

@@ -9,6 +9,7 @@
 #include "Athena/FortGameModeAthena.h"
 #include "Athena/FortGameStateAthena.h"
 #include "Athena/FortPlayerControllerAthena.h"
+#include "Player/FortControllerComponent_PerkSystem.h"
 #include "Athena/FortPlayerPawnAthena.h"
 #include "Athena/FortPlayerStateAthena.h"
 #include "Athena/FortPlaylistAthena.h"
@@ -242,6 +243,12 @@ void AFortAthenaMutator_Cobalt::OnGamePhaseChanged(uint8_t NewPhase)
     // Core's choice of moment: Knockout skips the aircraft (bSkipAircraft, StartsWithNoAirCraft), so the game goes from the
     // warmup to the safe zones, and the bracket starts there, once.
     FCobaltMatchState& State = MatchStateOf(this);
+    if (NewPhase == static_cast<uint8_t>(EAthenaGamePhase::GetEndGame()) && !bIsFinishedDisplayingRoundEndUI)
+    {
+        // Core's: the match ended outside a round's end (the other teams left), so no result is up to wait for.
+        bIsFinishedDisplayingRoundEndUI = true;
+        ForceNetUpdate();
+    }
     if (NewPhase < static_cast<uint8_t>(EAthenaGamePhase::GetSafeZones()) || NewPhase >= static_cast<uint8_t>(EAthenaGamePhase::GetEndGame()) || State.bCobaltStarted)
     {
         return;
@@ -537,6 +544,12 @@ void AFortAthenaMutator_Cobalt::SetupStormShieldsForNextRound_Bracket()
         }));
     }
     const float Delay = FMath::Max(static_cast<const FScalableFloat&>(MinimumVersusScreenDuration).GetValueAtLevel(0.0f), 0.1f);
+    // The screen has no way out but bTeleportComplete's OnRep, so it is shown only where the players are held for its time and
+    // that time spans many net updates (6 s in 14.10's and 14.20's data). Elsewhere they are already dropping behind it.
+    if (GetHoldingTeleportMutator() && Delay >= 1.0f)
+    {
+        UpdateWidgetRoundData();
+    }
     World->GetTimerManager().SetTimer(MatchStateOf(this).TeleportTimerHandle, FTimerDelegate::CreateLambda([WeakThis, bTeleportFirst]()
     {
         if (AFortAthenaMutator_Cobalt* Mutator = reinterpret_cast<AFortAthenaMutator_Cobalt*>(WeakThis.Get()))
@@ -552,11 +565,70 @@ void AFortAthenaMutator_Cobalt::SetupStormShieldsForNextRound_Bracket()
                 UE_LOG(LogFortCobalt, Log, TEXT("Knockout: round %d, %d players let go"), static_cast<int32_t>(Mutator->ActiveRound), Released);
             }
             Mutator->bTeleportComplete = true;
+            Mutator->CloseWidgetRoundData();
             Mutator->bRoundStartWidgetSequenceRunning = false;
             Mutator->ForceNetUpdate();
             Mutator->BeginRoundTimer();
         }
     }), Delay, false);
+#endif
+}
+
+// Best guess at Epic's moment: the code that filled it is stripped, and the screen it shows is the one bTeleportComplete's
+// OnRep hides, so it goes out in the net update that clears bTeleportComplete.
+void AFortAthenaMutator_Cobalt::UpdateWidgetRoundData()
+{
+#if WITH_SERVER_CODE
+    if (!Member_WidgetRoundData.IsAvailable() || !FCobaltWidgetRoundData::StaticStruct() || !FCobaltWidgetMatchData::StaticStruct())
+    {
+        return;
+    }
+    FCobaltWidgetRoundData& RoundData = WidgetRoundData;
+    RoundData.RoundNumber = ActiveRound;
+    RoundData.FirstRound = FirstRound;
+    // Empty in the first round. The clients' GetWinningTeam (14.20 0x21641B0) looks up the round before RoundNumber here.
+    TArray<uint8_t>& PreviousWinners = RoundData.PreviousRoundWinners;
+    PreviousWinners.Empty();
+    for (const uint8_t Team : static_cast<TArray<uint8_t>&>(TeamWinners))
+    {
+        PreviousWinners.Add(Team);
+    }
+    TStructArray<FCobaltWidgetMatchData>& Matches = RoundData.CurrentRoundMatches;
+    Matches.Empty();
+    TStructArray<FCobaltCombatStormShieldDataEntry>& Entries = static_cast<FCobaltCombatStormShieldArray&>(CombatStormShieldArray).Entries;
+    for (int32_t Index = 0; Index < Entries.Num(); ++Index)
+    {
+        FCobaltCombatStormShieldDataEntry& Entry = Entries[Index];
+        if (static_cast<int8_t>(Entry.RoundIndex) != ActiveRound)
+        {
+            continue;
+        }
+        FCobaltWidgetMatchData& Match = Matches.AddDefaulted();
+        TArray<uint8_t>& MatchTeams = Match.Teams;
+        for (const uint8_t Team : static_cast<TArray<uint8_t>&>(Entry.Teams))
+        {
+            MatchTeams.Add(Team);
+        }
+        Match.POITag = Entry.POITag;
+    }
+    UE_LOG(LogFortCobalt, Log, TEXT("Knockout: round %d, the versus screen is up: %d fights, %d winners of the round before (round data %d, bTeleportComplete %d)"),
+        static_cast<int32_t>(ActiveRound), Matches.Num(), PreviousWinners.Num(), static_cast<int32_t>(RoundData.RoundNumber), bTeleportComplete ? 1 : 0);
+#endif
+}
+
+// Core's: a client that gets the round data only now (it joined late, or lost every packet of the screen's time) would show
+// the screen with no hide to follow. The OnRep shows nothing for a round past GetFinalRoundIndex (14.20 0x216C090, 14.10
+// 0x210FEF0), so the round number leaves the bracket in the same net update that sets bTeleportComplete.
+void AFortAthenaMutator_Cobalt::CloseWidgetRoundData()
+{
+#if WITH_SERVER_CODE
+    if (!Member_WidgetRoundData.IsAvailable() || !FCobaltWidgetRoundData::StaticStruct() || static_cast<TStructArray<FCobaltWidgetMatchData>&>(WidgetRoundData.CurrentRoundMatches).Num() == 0)
+    {
+        return;
+    }
+    WidgetRoundData.RoundNumber = INT8_MAX;
+    UE_LOG(LogFortCobalt, Log, TEXT("Knockout: round %d, the versus screen is down (round data %d, bTeleportComplete %d)"), static_cast<int32_t>(ActiveRound),
+        static_cast<int32_t>(WidgetRoundData.RoundNumber), bTeleportComplete ? 1 : 0);
 #endif
 }
 
@@ -582,9 +654,11 @@ void AFortAthenaMutator_Cobalt::TeleportPlayersToStormShields()
 {
 #if WITH_SERVER_CODE
     // Each team's players skydive in over their side of the shield, side by side. A player without a pawn comes back
-    // through the respawn, which the intact CalculateRespawnData (slot 0xE7) puts in their fight's shield.
+    // through the respawn, which the intact CalculateRespawnData (slot 0xE7) puts in their fight's shield: the last round's
+    // for one who died before ActiveRound changed, as the death stores the place, so theirs is stored anew.
     const float Height = static_cast<const FScalableFloat&>(HeightOfSpawnIntoNewStormShield).GetValueAtLevel(0.0f);
     const float TeamSpacing = static_cast<const FScalableFloat&>(DistanceBetweenPlayersOfSameTeamDuringRespawn).GetValueAtLevel(0.0f);
+    float Spacing = TeamSpacing;
     int32_t Teleported = 0;
     // Best guess at Epic's site for the two: no build on hand keeps their caller.
     const bool bResetInventory = ActiveRound != FirstRound && HasInventoryReset() && static_cast<const FScalableFloat&>(ResetPlayerInventoryBetweenRounds).GetValueAtLevel(0.0f) != 0.0f;
@@ -602,6 +676,8 @@ void AFortAthenaMutator_Cobalt::TeleportPlayersToStormShields()
             LoadoutMutator->SelectRandomLoadoutForAll();
         }
     }
+    UClass* const PerkMutatorClass = AFortAthenaMutator_PerkSystemMutator::StaticClass();
+    const TArray<AActor*> PerkMutators = PerkMutatorClass ? UGameplayStatics::GetAllActorsOfClass(this, PerkMutatorClass) : TArray<AActor*>();
     AFortAthenaMutator_SynchronizedTeleport* const HoldingTeleport = GetHoldingTeleportMutator();
     TArray<FSynchronizedTeleportPlayer> HeldPlayers;
     TStructArray<FCobaltCombatStormShieldDataEntry>& Entries = static_cast<FCobaltCombatStormShieldArray&>(CombatStormShieldArray).Entries;
@@ -640,21 +716,39 @@ void AFortAthenaMutator_Cobalt::TeleportPlayersToStormShields()
                 if (Bot)
                 {
                     Bot->SetCanBeRespawnedOnDeath(RespawnsPlayers());
+                    // Core's: Operation: Knockout's weapons are the perks its players pick (UnlockPerk, as the versus screen begins).
+                    for (AActor* const PerkMutator : PerkMutators)
+                    {
+                        UFortControllerComponent_PerkSystem::PickSpyTechForBot(Bot, static_cast<AFortAthenaMutator_PerkSystemMutator*>(reinterpret_cast<UObject*>(PerkMutator)));
+                    }
                     Bot->SkydiveIntoStormShield(this);
                 }
                 AFortPlayerPawnAthena* Pawn = Controller ? Cast<AFortPlayerPawnAthena>(reinterpret_cast<UObject*>(static_cast<APawn*>(Controller->Pawn))) : nullptr;
-                if (!Pawn)
+                const bool bWaitsToRespawn = !Pawn || Pawn->IsDead();
+                AFortPlayerControllerAthena* const Player = bWaitsToRespawn ? Cast<AFortPlayerControllerAthena>(reinterpret_cast<UObject*>(Controller)) : nullptr;
+                if (bWaitsToRespawn && !Player)
                 {
                     continue;
                 }
                 // The curve tables of 14.10's Operation: Knockout have no row for the distance, so it is the bare 1 there: a team's
                 // third and fourth had no room, TeleportTo refused them and they died where they had stood. No closer than
                 // two pawns wide.
-                const UCapsuleComponent* const Capsule = reinterpret_cast<ACharacter*>(Pawn)->CapsuleComponent;
-                const float Spacing = FMath::Max(TeamSpacing, Capsule ? Capsule->GetScaledCapsuleRadius() * 4.0f : 0.0f);
+                if (const UCapsuleComponent* const Capsule = !bWaitsToRespawn ? reinterpret_cast<ACharacter*>(Pawn)->CapsuleComponent : nullptr)
+                {
+                    Spacing = FMath::Max(TeamSpacing, Capsule->GetScaledCapsuleRadius() * 4.0f);
+                }
                 const float Offset = (static_cast<float>(Member) - static_cast<float>(States.Num() - 1) * 0.5f) * Spacing;
                 const FVector Location = FVector(Point.X, Point.Y, Height) + Across * Offset;
                 const FRotator Rotation(0.0f, Yaw, 0.0f);
+                if (Player)
+                {
+                    if (Player->UpdateRespawnPlace(Location, Rotation))
+                    {
+                        UE_LOG(LogFortCobalt, Log, TEXT("Knockout: round %d, %s waits to respawn and comes back at (%.0f, %.0f, %.0f)"), static_cast<int32_t>(ActiveRound), *Player->GetName(), Location.X,
+                            Location.Y, Location.Z);
+                    }
+                    continue;
+                }
                 if (HoldingTeleport)
                 {
                     FSynchronizedTeleportPlayer& Held = HeldPlayers[HeldPlayers.AddDefaulted()];
@@ -824,7 +918,7 @@ void AFortAthenaMutator_Cobalt::SpawnSupplyDrop(AAthenaCobaltStormShield* Shield
         return;
     }
     const TArray<TAssetPtr<UFortSupplyDropInfo>>& Infos = Playlist->SupplyDropInfoList;
-    UFortSupplyDropInfo* const Info = Infos.Num() > 0 ? Infos[FMath::RandHelper(Infos.Num())].LoadSynchronous() : nullptr;
+    UFortSupplyDropInfo* const Info = Infos.Num() > 0 ? SoftElementAt(Infos, FMath::RandHelper(Infos.Num())).LoadSynchronous() : nullptr;
     UClass* const SupplyDropClass = Info ? static_cast<UClass*>(Info->SupplyDropClass) : nullptr;
     if (SupplyDropClass)
     {
@@ -958,7 +1052,9 @@ void AFortAthenaMutator_Cobalt::OnRoundTimerComplete()
 {
 #if WITH_SERVER_CODE
     UWorld* World = GetWorld();
-    if (!World || bIsCobaltFinished)
+    // The match may have ended without the bracket, the other teams having left.
+    const AFortGameModeAthena* const GameMode = AFortGameModeAthena::GetCurrent(this);
+    if (!World || bIsCobaltFinished || (GameMode && GameMode->IsInEndGamePhase()))
     {
         return;
     }
@@ -1001,6 +1097,8 @@ void AFortAthenaMutator_Cobalt::OnRoundTimerComplete()
     {
         bIsCobaltFinished = true;
     }
+    // Cleared only here, not as a round starts, so a loser's post-game screen isn't held back by the next round.
+    bIsFinishedDisplayingRoundEndUI = false;
     ForceNetUpdate();
 
     // The losers' screens show the round's result (OnRep_TeamWinners) before they go to spectate.
@@ -1013,6 +1111,9 @@ void AFortAthenaMutator_Cobalt::OnRoundTimerComplete()
         {
             return;
         }
+        // Best guess at Epic's moment (the writer is stripped): the result's time is up as the losers go to spectate.
+        Mutator->bIsFinishedDisplayingRoundEndUI = true;
+        Mutator->ForceNetUpdate();
         EliminateLosers(Mutator, Losers);
         const TArray<uint8_t>& RoundWinners = Mutator->TeamWinners;
         if (Mutator->bIsCobaltFinished)
@@ -1082,29 +1183,17 @@ static void FinishCobalt(AFortAthenaMutator_Cobalt* Mutator, uint8_t WinningTeam
         UE_LOG(LogFortCobalt, Warning, TEXT("Knockout: team %d wins the bracket, but StartEndGamePhase isn't found: the match doesn't end"), static_cast<int32_t>(WinningTeam));
         return;
     }
-    // The winning team takes place 1; the first of its players is the game's winner, the others hear of the team's win.
-    AFortPlayerControllerAthena* Winner = nullptr;
-    TArray<AFortPlayerControllerAthena*> Teammates;
-    for (AFortPlayerStateAthena* State : WinningTeam != 0 ? Mutator->GetPlayerStatesForTeam(WinningTeam) : TArray<AFortPlayerStateAthena*>())
+    if (GameMode->IsInEndGamePhase())
     {
-        State->Place = 1;
-        reinterpret_cast<AActor*>(State)->ForceNetUpdate();
-        AFortPlayerControllerAthena* Controller = Cast<AFortPlayerControllerAthena>(reinterpret_cast<UObject*>(State->GetOwningController()));
-        if (Controller && !Winner)
-        {
-            Winner = Controller;
-        }
-        else if (Controller)
-        {
-            Teammates.Add(Controller);
-        }
+        return;
     }
     UE_LOG(LogFortCobalt, Log, TEXT("Knockout: %s, the match ends"), *(WinningTeam != 0 ? FString::Printf(L"team %d wins the bracket", static_cast<int32_t>(WinningTeam)) : FString(L"nobody is left in the bracket")));
-    Natives::AFortGameModeAthena_StartEndGamePhase(GameMode, Winner, nullptr, nullptr, EDeathCause::GetUnspecified());
-    for (AFortPlayerControllerAthena* Teammate : AFortPlayerControllerAthena::HasClientNotifyTeamWonFinisher() ? Teammates : TArray<AFortPlayerControllerAthena*>())
+    TArray<uint8_t> WinningTeams;
+    if (WinningTeam != 0)
     {
-        Teammate->ClientNotifyTeamWon(nullptr, nullptr, EDeathCause::GetUnspecified());
+        WinningTeams.Add(WinningTeam);
     }
+    GameMode->EndMatchForTeams(WinningTeams);
 #endif
 }
 

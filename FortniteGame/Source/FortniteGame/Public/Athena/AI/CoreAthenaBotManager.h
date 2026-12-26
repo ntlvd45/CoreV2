@@ -225,6 +225,8 @@ public:
     // A bot's teammates who are players (a bot on a player's team, "Fill players' teams with bots"; in a large team game,
     // in a player's squad): their pawns, of the ones still in the match.
     TArray<AFortPlayerPawnAthena*> PlayerTeammatesOf(const FCoreAthenaBotController* Bot) const;
+    // The eliminated ones of them who are still connected (a Reboot Van brings them back, 8.30+).
+    TArray<AFortPlayerControllerAthena*> EliminatedPlayerTeammatesOf(const FCoreAthenaBotController* Bot) const;
     // The map marker a player teammate of the bot placed (AFortPlayerStateAthena::MapIndicatorPos or, from 8.20, one
     // OnSquadMarkerAdded was told of; the squad's marker on the map and compass: in a large team game, a player of the bot's squad), the one nearest the bot when several
     // have one: its world X and Y, and the player's name. False when none has one.
@@ -369,8 +371,12 @@ public:
     int32_t CountHuntersOf(const AFortPawn* Target, const FCoreAthenaBotController* Except) const;
     // The bots that fight Target, look for it or head for it.
     int32_t CountBotsAfter(const AFortPawn* Target, const FCoreAthenaBotController* Except) const;
-    // UFortGameplayAbility_RangedWeapon's MakeNoiseEvent for a shot of Weapon, to Core's bots on other teams within its range.
+    // The game's MakeNoiseEventAtLocation, to Core's bots on other teams than the noise maker's within MaxRange.
+    void ReportNoise(ECoreAthenaBotNoise Noise, AFortPawn* NoiseMaker, float MaxRange, const FVector& NoiseLocation, float Now);
+    // UFortGameplayAbility_RangedWeapon's MakeNoiseEvent for a shot of Weapon.
     void ReportFiringNoise(AFortPawn* NoiseMaker, UFortWeaponItemDefinition* Weapon, float Now);
+    // AFortGameplayEffectDeliveryActor::DoExplosion's noise, as OnExplodedDelegate tells that Actor exploded.
+    void ReportExplosionNoise(AActor* Actor);
     // The battle bus while it flies (found when the aircraft phase starts).
     AActor* GetAircraft() const { return reinterpret_cast<AActor*>(CurrentAircraft.Get()); }
     // The aircraft a team's bots ride (AFortGameStateAthena::GetAircraftIndex's), DefaultAircraft where there is one bus.
@@ -545,6 +551,8 @@ private:
     void UpdateFlightPath(float Now);
     void AssignLandingSpots(float Now, const FAircraftFlight& Flight);
     void InitializeNavigation();
+    // From here on, what the match spawns and explodes is heard (ReportExplosionNoise).
+    void ListenForExplosions();
     void LogSummary(float Now);
     // The teams, each once and in ascending order.
     TArray<uint8_t> HumanTeams() const;
@@ -581,6 +589,8 @@ private:
     uint8_t LastPhase = 0xFF;
     bool bAircraftStarted = false;
     bool bMatchEnded = false;
+    // The bots' update goes on until then for the winners' dance (FCoreAthenaBotController::TickVictoryEmote).
+    float VictoryEmotesUntil = 0.0f;
     bool bNativeWinCheckHeld = false;
     TUniquePtr<FScopedTeamAliveBots> HeldTeamAliveBots;
     bool bLoggedKillTags = false;
@@ -709,8 +719,11 @@ private:
         TWeakObjectPtr<AFortWeapon> Weapon;
         int32_t Rounds = 0;
         float NextNoiseTime = 0.0f;
+        float NextExplosionNoiseTime = 0.0f;
+        float NextFootstepNoiseTime = 0.0f;
     };
     TArray<FPlayerWatch> PlayerWatches;
+    void WatchPlayerFootsteps(AFortPawn* Pawn, FPlayerWatch& Watch, float Now);
     // Oldest first (a bot takes the front one).
     TArray<FBotLoadoutLoad> LoadoutLoads;
     TMap<int32_t, FAsyncLoadRequest> AsyncLoadRequests;

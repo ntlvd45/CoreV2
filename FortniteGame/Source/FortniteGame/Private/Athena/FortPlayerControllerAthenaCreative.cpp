@@ -913,6 +913,38 @@ void AFortPlayerControllerAthena::ClientStartRespawnPreparation(const FVector& R
     Params.Call(this);
 }
 
+bool AFortPlayerControllerAthena::UpdateRespawnPlace(const FVector& Location, const FRotator& Rotation)
+{
+#if WITH_SERVER_CODE
+    AFortPlayerStateAthena* const AthenaState = Cast<AFortPlayerStateAthena>(reinterpret_cast<UObject*>(static_cast<APlayerState*>(reinterpret_cast<AController*>(this)->PlayerState)));
+    AFortGameModeAthena* const GameMode = AFortGameModeAthena::GetCurrent(this);
+    if (!AthenaState || !GameMode || !AFortPlayerStateAthena::HasRespawnData() || !FindStaticFunction_ServerSetRespawnData() || !FindStaticFunction_ClientStartRespawnPreparation())
+    {
+        return false;
+    }
+    if (AFortPlayerStateAthena::HasSetDeathInfo() && FDeathInfo::HasInitialized() && !AthenaState->DeathInfo.bInitialized)
+    {
+        return false;
+    }
+    FFortRespawnData& RespawnData = AthenaState->RespawnData;
+    if (!RespawnData.bRespawnDataAvailable || (RespawnData.bClientIsReady && RespawnData.bServerIsReady) || !GameMode->IsRespawningAllowed(AthenaState))
+    {
+        return false;
+    }
+    const float CameraDistance = FFortRespawnData::HasRespawnCameraDistance() ? static_cast<float>(RespawnData.RespawnCameraDistance) : 0.0f;
+    Reflection::FParams SetData(FindStaticFunction_ServerSetRespawnData(), true);
+    if (!SetData.Set(L"RespawnLoc", Location) || !SetData.Set(L"RespawnRot", Rotation) || !SetData.Set(L"RespawnCameraDist", CameraDistance))
+    {
+        return false;
+    }
+    SetData.Call(this);
+    ClientStartRespawnPreparation(Location, Rotation, CameraDistance, FName(), HasClientRespawnText() ? static_cast<const FText&>(ClientRespawnText) : FText());
+    return true;
+#else
+    return false;
+#endif
+}
+
 bool AFortPlayerControllerAthena::StartDelayedTeleport(const FVector& Location, const FRotator& Rotation, const wchar_t* CameraBehavior, const FText* HUDReasonText)
 {
 #if WITH_SERVER_CODE
@@ -1061,6 +1093,7 @@ void AFortPlayerControllerAthena::PostLobbyIslandTeleport(AFortPlayerPawn* Playe
     }
     // The same pawn arrives, where Epic's stripped trip would have given a new one: no island speed or flight in the hub.
     ResetCreativeMovementState();
+    RemoveMutatorZoneEffects();
     // What they picked up or took from the Creative inventory stays on the island (#499): a game's end resets its
     // players (AFortMinigame::ClearPlayerInventory), but a player who leaves for the hub, during a game or outside one,
     // isn't one of its players any more. 7.20 strips both this function and ClearDroppableItems, and nothing in the image
@@ -1379,6 +1412,31 @@ void AFortPlayerControllerAthena::ResetCreativeMovementState()
 #endif
 }
 
+void AFortPlayerControllerAthena::RemoveMutatorZoneEffects()
+{
+#if WITH_SERVER_CODE
+    // The Mutator Zone (Device_Floor_NoWeaponZone and its wall and ceiling) puts GE_Device_MutatorZone_NoWeapon and
+    // _NoBuilding (Infinite, stacking) on a player inside. Its end overlap takes one stack off, and only from a player its
+    // team and class options still take (14.20: Affects Target, then the use restriction's State Checks): one who has their
+    // team from before the game back, or has left the game, keeps both. A new pawn doesn't lose them either: they are on
+    // the player state's ability system.
+    AFortPlayerState* FortPlayerState = Cast<AFortPlayerState>(reinterpret_cast<UObject*>(static_cast<APlayerState*>(reinterpret_cast<AController*>(this)->PlayerState)));
+    UAbilitySystemComponent* AbilitySystem = Role == ROLE_Authority && FortPlayerState && UAbilitySystemComponent::FindStaticFunction_RemoveActiveEffectsWithTags()
+        ? static_cast<UAbilitySystemComponent*>(FortPlayerState->AbilitySystemComponent) : nullptr;
+    const FName ZoneTag(L"GameplayEffect.Trap.MutatorZone", FNAME_Find);
+    if (!AbilitySystem || ZoneTag.IsNone())
+    {
+        return;
+    }
+    FGameplayTagContainer Tags;
+    Tags.AddTag(FGameplayTag(ZoneTag));
+    if (const int32_t Removed = AbilitySystem->RemoveActiveEffectsWithTags(Tags))
+    {
+        UE_LOG(LogFortCreative, Log, TEXT("Creative: %s loses %d effects of a Mutator Zone"), *PlayerNameOf(this), Removed);
+    }
+#endif
+}
+
 // Whether the pawn is in MOVE_Flying, as Creative flight (StartFly) puts it.
 static bool IsCreativeFlying(AFortPlayerControllerAthena* PlayerController)
 {
@@ -1607,6 +1665,17 @@ UCreativeUserContentManager* AFortPlayerControllerAthena::GetCreativeUserContent
 bool AFortPlayerControllerAthena::IsCreativeModeEnabledOnServer()
 {
     Reflection::FParams Params(FindStaticFunction_IsCreativeModeEnabled(), true);
+    return Params.Call(this) && Params.Take<bool>(L"ReturnValue");
+}
+
+bool AFortPlayerControllerAthena::CanPlayerCreateInCurrentVolume()
+{
+    UFunction* const Function = FindStaticFunction_CanPlayerCreateInCurrentVolume();
+    if (!Function)
+    {
+        return true;
+    }
+    Reflection::FParams Params(Function, true);
     return Params.Call(this) && Params.Take<bool>(L"ReturnValue");
 }
 
@@ -1839,6 +1908,21 @@ void AFortPlayerControllerAthena::ClientCycleQuickBarToCreativeItem(const FGuid&
     }
 }
 
+#if WITH_SERVER_CODE
+// The hub's volume carries bCuratedHub on its level save (10.40+); before it, a player in the hub has no island link.
+static bool IsInCreativeHub(AFortPlayerControllerAthena* PlayerController)
+{
+    if (!UFortLevelSaveComponent::HasCuratedHub())
+    {
+        return AFortPlayerControllerAthena::HasOwnedPortal() && !static_cast<AFortVolume*>(PlayerController->CreativePlotLinkedVolume);
+    }
+    AFortVolumeManager* const VolumeManager = AFortVolumeManager::Get(PlayerController);
+    AFortVolume* const Volume = VolumeManager ? VolumeManager->GetVolumeForPlayerState(static_cast<APlayerState*>(PlayerController->PlayerState)) : nullptr;
+    const UFortLevelSaveComponent* const LevelSave = Volume ? UFortLevelSaveComponent::GetForVolume(reinterpret_cast<AActor*>(Volume)) : nullptr;
+    return LevelSave && LevelSave->bCuratedHub;
+}
+#endif
+
 void AFortPlayerControllerAthena::ServerGiveCreativeItem_Implementation(const FFortItemEntry& CreativeItem, const FGuid& ItemToRemoveGuid)
 {
 #if WITH_SERVER_CODE
@@ -1849,6 +1933,14 @@ void AFortPlayerControllerAthena::ServerGiveCreativeItem_Implementation(const FF
     if (!Definition || !Inventory || !IsCreativeMatch(this))
     {
         UE_LOG(LogFortCreative, Warning, TEXT("Creative: %s's ServerGiveCreativeItem refused (%s)"), *PlayerNameOf(this), !Definition ? L"no world item definition" : !Inventory ? L"no inventory" : L"not a Creative match");
+        return;
+    }
+    // Best guess: every build has this body compiled out. ServerSpawnCreativeSupplyDrop_Implementation (14.20 0x20A4470,
+    // intact), the same menu's other request, asks this of the sender.
+    // Epic's check would refuse in the hub too; Core still gives there, as it isn't known whether a client can open the menu.
+    if (!CanPlayerCreateInCurrentVolume() && !IsInCreativeHub(this))
+    {
+        UE_LOG(LogFortCreative, Log, TEXT("Creative: %s's ServerGiveCreativeItem refused: they may not edit this island"), *PlayerNameOf(this));
         return;
     }
     // 13.40: the item the player swaps for this one, with their inventory full. Removed first, so its slot is free.

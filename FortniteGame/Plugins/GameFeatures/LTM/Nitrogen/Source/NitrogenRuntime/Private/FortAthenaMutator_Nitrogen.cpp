@@ -1,5 +1,7 @@
 #include "pch.h"
 #include "FortAthenaMutator_Nitrogen.h"
+#include "AbilitySystemBlueprintLibrary.h"
+#include "AbilitySystemComponent.h"
 #include "Algo/Sort.h"
 #include "Athena/AI/FortServerBotManagerAthena.h"
 #include "Athena/FortAthenaVehicle.h"
@@ -552,6 +554,15 @@ AFortAthenaVehicle* AFortAthenaMutator_Nitrogen::SpawnNitrogenVehicle(const FVec
     FNitrogenVehicle& Entry = static_cast<TStructArray<FNitrogenVehicle>&>(NitrogenVehiclesList).AddDefaulted();
     Entry.Vehicle = reinterpret_cast<AActor*>(Vehicle);
     Entry.PlayerlessStartServerTime = 0.0f;
+    // Nothing in the build reads ExplosionDamageMultiplierGE (13.40 +0x5C0, 14.00 +0x590), so where Epic applies it is Core's
+    // best guess. It adds to the taxi's DamageVulnerability to explosives. At level 0: its row (Nitrogen.ExplosiveMultiplier)
+    // is 3.5 there and 0 from level 1 on, as the mode's other rows.
+    UClass* const ExplosionEffect = Member_ExplosionDamageMultiplierGE.IsAvailable() ? static_cast<UClass*>(ExplosionDamageMultiplierGE) : nullptr;
+    UAbilitySystemComponent* const AbilitySystem = ExplosionEffect ? UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Vehicle) : nullptr;
+    if (!AbilitySystem || !AbilitySystem->BP_ApplyGameplayEffectToSelf(ExplosionEffect, 0.0f).IsSet())
+    {
+        UE_LOG(LogNitrogen, Warning, TEXT("Joy Ride: %s didn't get %s, explosions hurt it as any other car"), *Vehicle->GetName(), *GetNameSafe(ExplosionEffect));
+    }
     ForceNetUpdate();
     return Vehicle;
 #else
@@ -1459,7 +1470,8 @@ void AFortAthenaMutator_Nitrogen::HookVTables()
     // game mode base's own virtuals.
     const int32_t RespawnDataIndex = FindSlotByString(VTable, L"AFortAthenaMutator_Nitrogen::FortGameModeAthena_CalculateRespawnData: Did not select respawn location [%s] [%s] for player [%s] as the location is outside the storm shield.", PhaseIndex);
     const int32_t RespawnIndex = FindSlotByString(VTable, L"AFortAthenaMutator_Nitrogen::FortGameModeAthena_HandleRespawnPlayerAfterDeath: Starting cooldown on [%s] since a player [%s] just respawned on it.", PhaseIndex);
-    if (RespawnDataIndex >= 0 && RespawnIndex >= 0 && UNitrogenPlayerComponent::IsAvailable())
+    const UScriptStruct* const RespawnStruct = FindObject<UScriptStruct>(nullptr, L"/Script/NitrogenRuntime.NitrogenRespawnData");
+    if (RespawnDataIndex >= 0 && RespawnIndex >= 0 && UNitrogenPlayerComponent::IsAvailable() && RespawnStruct && RespawnStruct->GetStructureSize() == sizeof(FNitrogenRespawnData))
     {
         NitrogenRespawnInfoOffset = FindNitrogenRespawnInfo(Finder::Unthunk(reinterpret_cast<uintptr_t>(VTable[RespawnDataIndex])),
             HasNitrogenSpawnInfo() ? Member_NitrogenSpawnInfo.GetOffsetChecked() : Member_NitrogenSquadStarts.GetOffsetChecked(), Member_TeleportMutator.GetOffsetChecked());

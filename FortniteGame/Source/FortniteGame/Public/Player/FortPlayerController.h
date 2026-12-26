@@ -143,6 +143,9 @@ public:
     // Destroyed 0x12B8B90), before APlayerController::Destroyed's PawnLeavingGame kills the pawn.
     DefineBitfieldUProperty(bIsDisconnecting)
     bool IsDisconnecting() const { return Member_bIsDisconnecting.IsAvailable() && bIsDisconnecting; }
+    // Set by OnReadyToStartMatch (ServerReadyToStartMatch): the player's client is ready for its pawn.
+    DefineBitfieldUProperty(bReadyToStartMatch)
+    static bool HasReadyToStartMatch() { return Member_bReadyToStartMatch.IsAvailable(); }
     DefineUProperty(AFortInventory*, WorldInventory)
     DefineUProperty(AFortInventory*, OutpostInventory)
     DefineUProperty(AFortPawn*, MyFortPawn)
@@ -261,6 +264,9 @@ public:
     DefineUFunction(Cheat)
     DefineUFunction(ServerCheat)
     DefineUFunction(ServerReturnToMainMenu)
+    // Creative: a device's options and channels, picked in its menu.
+    DefineUFunction(ServerUpdateActorOptions)
+    DefineUFunction(ServerUpdateMessageComponents)
     // BlueprintCallable. Called on the server, it runs ServerReturnToMainMenu there (10.40 0x19C4BE0 ends in its ProcessEvent).
     DefineUFunction(ReturnToMainMenu)
     // Suicide's RPC: the exec Suicide (BlueprintCallable) sends it while the controller is in the Playing state.
@@ -513,6 +519,11 @@ public:
     static void HookEditActions();
     static void HookClientNatives();
 
+    // After the finders that read the two requests' natives (UFortActorOptionsComponent::HookCallSites,
+    // UFortGameplayMessageDispatcherComponent::HookMessageComponents). See the .cpp.
+    static void HookActorOptionsNatives();
+    DECLARE_FUNCTION(execServerUpdateActorOptions);
+    DECLARE_FUNCTION(execServerUpdateMessageComponents);
     DECLARE_FUNCTION(execActivateSlot);
     DECLARE_FUNCTION(execGivePlayerAmmo);
     DECLARE_FUNCTION(execDropSpecificItem);
@@ -526,6 +537,8 @@ public:
 
 private:
     static inline bool (*InitializeMcpProfileOG)(AFortPlayerController* This, const void* OnComplete) = nullptr;
+    // Whether the build's CanRestartPlayer refuses a pawn while the player's profiles are still being fetched.
+    static inline bool bMcpLoginBlocksRestart = false;
     static bool InitializeMcpProfileHK(AFortPlayerController* This, const void* OnComplete);
     static inline void (*PossessOG)(AFortPlayerController* This, APawn* InPawn) = nullptr;
     static inline void (*AthenaPossessOG)(AFortPlayerController* This, APawn* InPawn) = nullptr;

@@ -32,12 +32,15 @@
 #include "Finder.h"
 #include "Packed.h"
 #include "FortTeamInfo.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/GameMode.h"
 #include "GameFramework/GameStateBase.h"
 #include "GameFramework/PlayerState.h"
 #include "GameplayEffect.h"
 #include "GameplayTagContainer.h"
 #include "HAL/PlatformTime.h"
+#include "HAL/ThreadHeartBeat.h"
 #include "Heroes/FortHero.h"
 #include "Heroes/FortHeroType.h"
 #include "Items/FortItem.h"
@@ -50,6 +53,7 @@
 #include "FortKismetLibrary.h"
 #include "Pawns/FortAIPawn.h"
 #include "Pawns/FortPawn.h"
+#include "Pawns/FortPlayerPawn.h"
 #include "Player/FortCheatManager.h"
 #include "Player/FortPlayerState.h"
 #include "Quests/FortQuestManager.h"
@@ -60,6 +64,7 @@
 #include "UObject/AssetPtr.h"
 #include "UObject/Class.h"
 #include "UObject/UObjectGlobals.h"
+#include "Weapons/FortGameplayEffectDeliveryActor.h"
 #include "Weapons/FortWeapon.h"
 #include "Containers/Set.h"
 #include "Algo/AllOf.h"
@@ -590,6 +595,9 @@ void FCoreAthenaBotManager::Create(AFortGameModeAthena* GameMode)
         // anyone can join: each reads the bodies of functions the server hasn't run, whose pages are no longer in memory
         // by the time a match is on. AFortPawn::SetCurrentMovementStyle's vtable search, on a bot's first step in the
         // warmup, held the server for 6.9 s on a host PC (CoreV2 #427), and BeginSkydiving's held the first bot's arrival.
+        // The engine's hang detector is held off meanwhile: they took 31 s on a busy PC (6 s else), and it ends the server
+        // after 25 to 45 s without a heartbeat.
+        const FSlowHeartBeatScope SuspendHeartBeat;
         const double Started = FPlatformTime::Seconds();
         const bool bMovementStyle = AFortPawn::CurrentMovementStyleOffset() > 0 && Finder::ResolveMovementStyleLive(AFortPawn::CurrentMovementStyleOffset());
         const bool bSkydive = AFortPlayerPawnAthena::HasIsSkydiving() && Finder::ResolveBotSkydiveLive(AFortPlayerPawnAthena::IsSkydivingOffset());
@@ -919,6 +927,40 @@ void FCoreAthenaBotManager::BindNativeBotPawnDied(AController* Controller, AFort
     }
 }
 
+// A bot restarted after its death, up to 13.40, has the health it died with. AFortGameMode::RestartPlayer gives a restarted
+// pawn the death penalty's share of its health and shield, but up to 13.40 (0x2475690) it returns first for a controller that
+// is no AFortPlayerController; 14.00 (0x24D7200) lets a bIsABot player state through. 13.40's other bot restart (0x1BD0C90, at
+// a given place) makes up for it with the penalty's two calls (0x2455A40, 0x2456C70); RespawnPlayerAfterDeath (0x1BD0A20)
+// doesn't. At health 0 the pawn counts as dead already, so AFortPawn's damage handling (14.20 0x2A54190, its test 0x2A58AA0)
+// refuses every hit until the bot heals itself (#1230). Best guess at Epic's place: with the restart, as 14.00 has it. A bot
+// with health is left alone: 14.00+, and every restart that follows no death.
+static void ApplyDeathPenaltyToRestartedBot(AFortAthenaAIBotController* Bot)
+{
+    AFortPawn* const BotPawn = Cast<AFortPawn>(reinterpret_cast<UObject*>(Bot->GetPawn()));
+    if (!BotPawn || BotPawn->bIsDying || BotPawn->GetHealth() > 0.0f)
+    {
+        return;
+    }
+    UWorld* const World = Bot->GetWorld();
+    AFortGameMode* const GameMode = World ? Cast<AFortGameMode>(reinterpret_cast<UObject*>(World->GetAuthGameMode())) : nullptr;
+    UFortGameDeathPenalty* const DeathPenalty = GameMode ? GameMode->GetDeathPenaltyData() : nullptr;
+    // Shares of the maximum, 0 to 1 (0x2455A40 multiplies by them as they are). No health share would leave the bot as it is.
+    const float PenaltyHealth = DeathPenalty && UFortGameDeathPenalty::HasPercentHealthOnRespawn() ? static_cast<float>(DeathPenalty->PercentHealthOnRespawn) : 1.0f;
+    const float PenaltyShield = DeathPenalty && UFortGameDeathPenalty::HasPercentShieldOnRespawn() ? static_cast<float>(DeathPenalty->PercentShieldOnRespawn) : 0.0f;
+    const float HealthShare = PenaltyHealth > 0.0f ? FMath::Min(PenaltyHealth, 1.0f) : 1.0f;
+    const float ShieldShare = FMath::Clamp(PenaltyShield, 0.0f, 1.0f);
+    BotPawn->SetHealth(BotPawn->GetMaxHealth() * HealthShare);
+    BotPawn->SetShield(BotPawn->GetMaxShield() * ShieldShare);
+    static int32_t Logged = 0;
+    const float Health = BotPawn->GetHealth();
+    if (Logged < 5 || Health <= 0.0f)
+    {
+        ++Logged;
+        UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: %s came back with no health, it has %.0f of %.0f now (shield %.0f of %.0f)"), *Bot->GetName(), Health, BotPawn->GetMaxHealth(),
+            BotPawn->GetShield(), BotPawn->GetMaxShield());
+    }
+}
+
 void FCoreAthenaBotManager::NotifyNativeBotRestarted(AController* Controller)
 {
     AFortAthenaAIBotController* const Bot = Controller && HasNativePlayerBots() ? Cast<AFortAthenaAIBotController>(reinterpret_cast<UObject*>(Controller)) : nullptr;
@@ -932,6 +974,7 @@ void FCoreAthenaBotManager::NotifyNativeBotRestarted(AController* Controller)
     {
         if (AFortAthenaAIBotController* const RestartedBot = static_cast<AFortAthenaAIBotController*>(WeakBot.Get()))
         {
+            ApplyDeathPenaltyToRestartedBot(RestartedBot);
             RestartedBot->NotifyPawnLoaded();
         }
     }));
@@ -1472,7 +1515,7 @@ void FCoreAthenaBotManager::OnPlayerRemoved(AFortPlayerStateAthena* KillerState,
 {
     if (FCoreAthenaBotController* Killer = FindBot(KillerState))
     {
-        Killer->AddKill();
+        Killer->AddKill(false);
     }
     UpdateCounts();
     CheckWinConditionLastManStanding(FinisherPawn, FinishingWeapon, DeathCause);
@@ -1482,7 +1525,7 @@ void FCoreAthenaBotManager::OnRespawningPlayerKilled(AFortPlayerStateAthena* Kil
 {
     if (FCoreAthenaBotController* Killer = FindBot(KillerState))
     {
-        Killer->AddKill();
+        Killer->AddKill(false);
     }
 }
 
@@ -1801,11 +1844,29 @@ void FCoreAthenaBotManager::Tick()
         }
         if (Phase == EAthenaGamePhase::GetEndGame())
         {
-            // The match is over and the bots stand still (the winners' screen is up): their update stops after this
-            // frame's.
+            // The match is over and the bots stand still (the winners' screen is up): their update stops once the
+            // winners dance.
             bMatchEnded = true;
+            VictoryEmotesUntil = Now + 10.0f;
+            for (const auto& Bot : PlayerBots)
+            {
+                Bot->OnMatchEnded(Now);
+            }
+        }
+    }
+    else if (VictoryEmotesUntil > 0.0f)
+    {
+        bool bOwed = false;
+        for (const auto& Bot : PlayerBots)
+        {
+            bOwed = Bot->TickVictoryEmote(Now) || bOwed;
+        }
+        if (!bOwed || Now >= VictoryEmotesUntil)
+        {
+            VictoryEmotesUntil = 0.0f;
             SetTickEnabled(false);
         }
+        return;
     }
     if (Phase == EAthenaGamePhase::GetWarmup())
     {
@@ -2202,9 +2263,11 @@ void FCoreAthenaBotManager::TickWarmup(float Now)
     {
         bNavigationTried = true;
         PreloadBotAssets();
+        FCoreAthenaBotController::PreloadThrowables();
         RefreshLoot(Now);
         GatherContainers();
         InitializeNavigation();
+        ListenForExplosions();
     }
 #endif
 }
@@ -2846,6 +2909,7 @@ void FCoreAthenaBotManager::OnAircraftPhaseStarted(float Now)
         {
             bNavigationTried = true;
             InitializeNavigation();
+            ListenForExplosions();
         }
     }
 #endif
@@ -3081,24 +3145,119 @@ int32_t FCoreAthenaBotManager::CountBotsAfter(const AFortPawn* Target, const FCo
     return static_cast<int32_t>(Algo::CountIf(PlayerBots, [Target, Except](const auto& Bot) { return Bot.Get() != Except && Bot->IsAlive() && (Bot->GetCurrentTarget() == Target || Bot->GetHuntTarget() == Target); }));
 }
 
-void FCoreAthenaBotManager::ReportFiringNoise(AFortPawn* NoiseMaker, UFortWeaponItemDefinition* Weapon, float Now)
+void FCoreAthenaBotManager::ReportNoise(ECoreAthenaBotNoise Noise, AFortPawn* NoiseMaker, float MaxRange, const FVector& NoiseLocation, float Now)
 {
 #if WITH_SERVER_CODE
-    const float Range = FCoreAthenaBotController::GetFiringNoiseRange(Weapon);
-    if (!NoiseMaker || Range <= 0.0f)
+    if (!NoiseMaker || MaxRange <= 0.0f)
     {
         return;
     }
-    const FVector Location = LocationOf(NoiseMaker);
     const uint8_t Team = TeamOfPawn(NoiseMaker);
     for (const auto& Bot : PlayerBots)
     {
         AFortPlayerPawnAthena* const Pawn = Bot->IsAlive() && Bot->GetTeam() != Team ? Bot->GetPawn() : nullptr;
-        if (Pawn && (LocationOf(Pawn) - Location).Size() <= Range)
+        if (Pawn && (LocationOf(Pawn) - NoiseLocation).Size() <= MaxRange)
         {
-            Bot->HandleFiringNoise(NoiseMaker, Location, Now);
+            Bot->HandleNoise(Noise, NoiseMaker, NoiseLocation, Now);
         }
     }
+#endif
+}
+
+void FCoreAthenaBotManager::ReportFiringNoise(AFortPawn* NoiseMaker, UFortWeaponItemDefinition* Weapon, float Now)
+{
+    if (NoiseMaker)
+    {
+        ReportNoise(ECoreAthenaBotNoise::WeaponFiring, NoiseMaker, FCoreAthenaBotController::GetFiringNoiseRange(Weapon), LocationOf(NoiseMaker), Now);
+    }
+}
+
+void FCoreAthenaBotManager::ReportExplosionNoise(AActor* Actor)
+{
+#if WITH_SERVER_CODE
+    // The range DoExplosion passes for every projectile (8.51 0x188620B).
+    constexpr float ExplosionNoiseRange = 2000.0f;
+    AFortPawn* const Pawn = Actor ? Cast<AFortPawn>(reinterpret_cast<UObject*>(static_cast<APawn*>(Actor->Instigator))) : nullptr;
+    UWorld* const World = Pawn && Actor->Role == ROLE_Authority ? Actor->GetWorld() : nullptr;
+    if (!World)
+    {
+        return;
+    }
+    const float Now = World->GetTimeSeconds();
+    if (FPlayerWatch* const Watch = PlayerWatches.FindByPredicate([Pawn](const FPlayerWatch& Entry) { return Entry.Pawn.Get() == Pawn; }))
+    {
+        if (Now < Watch->NextExplosionNoiseTime)
+        {
+            return;
+        }
+        // The rows' ExplosionLoudnessIgnoreTime, the same at every skill.
+        Watch->NextExplosionNoiseTime = Now + 0.5f;
+    }
+    ReportNoise(ECoreAthenaBotNoise::ProjectileExplosion, Pawn, ExplosionNoiseRange, LocationOf(Actor), Now);
+#endif
+}
+
+void FCoreAthenaBotManager::ListenForExplosions()
+{
+#if WITH_SERVER_CODE
+    // DoExplosion makes the noise itself (8.51 0x1886040), but its MakeNoiseEventAtLocation only reaches a hearing sense a
+    // listener registered, and Core's bots have no perception component. The same explosion's OnExplodedDelegate does.
+    static TWeakObjectPtr<UWorld> ListeningWorld;
+    UWorld* const World = GetGameMode() ? GetGameMode()->GetWorld() : nullptr;
+    if (!World || ListeningWorld.Get() == World || !Finder::ResolveOnExplodedDelegateLive())
+    {
+        return;
+    }
+    const FDelegateHandle Handle = World->AddOnActorSpawnedHandler(FOnActorSpawned::FDelegate::CreateLambda([](AActor* Actor)
+    {
+        if (AFortGameplayEffectDeliveryActor* const DeliveryActor = Cast<AFortGameplayEffectDeliveryActor>(reinterpret_cast<UObject*>(Actor)))
+        {
+            DeliveryActor->OnExplodedDelegate.AddLambda([](AActor* Exploded, const TArray<AActor*>&, const FScriptArray&)
+            {
+                if (FCoreAthenaBotManager* const Manager = FCoreAthenaBotManager::Get())
+                {
+                    Manager->ReportExplosionNoise(Exploded);
+                }
+            });
+        }
+    }));
+    if (Handle.IsValid())
+    {
+        ListeningWorld = World;
+        UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: they hear what explodes (AFortGameplayEffectDeliveryActor::OnExplodedDelegate)"));
+    }
+#endif
+}
+
+void FCoreAthenaBotManager::WatchPlayerFootsteps(AFortPawn* Pawn, FPlayerWatch& Watch, float Now)
+{
+#if WITH_SERVER_CODE
+    // UAthenaAIPerceptionManager's tick (12.61 0x1665900, 10.40 0xF5A3B0): each moving player's pawn that isn't down makes a
+    // noise by its speed, or its vehicle's. That manager hands them to the hearing sense, which Core's bots aren't on, and
+    // builds before 6.x have none. Phoebe's settings: UAthenaAISettings' own (12.61 0x1635E60) with
+    // Phoebe_Default_AISettings' MaxFootstepHearingRange (14.10's; the older builds have no such asset).
+    constexpr float MaxPlayerSpeedScaleFootstepSounds = 440.0f;
+    constexpr float MinFootstepHearingRange = 150.0f;
+    constexpr float MaxFootstepHearingRange = 3000.0f;
+    constexpr float CrouchHearingModifier = 0.1f;
+    const ACharacter* const Character = static_cast<ACharacter*>(static_cast<APawn*>(Pawn));
+    const UCharacterMovementComponent* const Movement = Character->CharacterMovement;
+    if (Now < Watch.NextFootstepNoiseTime || !Movement || Pawn->bIsDBNO || Pawn->bIsDying)
+    {
+        return;
+    }
+    // The rows' DefaultLoudnessIgnoreTime, the same at every skill.
+    Watch.NextFootstepNoiseTime = Now + 0.2f;
+    AFortPlayerPawn* const PlayerPawn = Cast<AFortPlayerPawn>(reinterpret_cast<UObject*>(Pawn));
+    const AActor* const Vehicle = PlayerPawn ? PlayerPawn->GetVehicleActor() : nullptr;
+    const float Speed = (Vehicle ? Vehicle->GetVelocity() : static_cast<FVector>(Movement->Velocity)).Size();
+    if (Speed < 1.0f)
+    {
+        return;
+    }
+    const float Crouched = ACharacter::HasIsCrouched() && Character->bIsCrouched ? CrouchHearingModifier : 1.0f;
+    const float Range = FMath::Min(Speed / MaxPlayerSpeedScaleFootstepSounds, 1.0f) * (MaxFootstepHearingRange - MinFootstepHearingRange) * Crouched + MinFootstepHearingRange;
+    ReportNoise(ECoreAthenaBotNoise::Default, Pawn, Range, LocationOf(Pawn), Now);
 #endif
 }
 
@@ -3603,7 +3762,7 @@ void FCoreAthenaBotManager::RemoveFromAliveBots(FCoreAthenaBotController* Bot, A
     FCoreAthenaBotController* KillerBot = FindBot(KillerState);
     if (KillerBot && KillerBot != Bot)
     {
-        KillerBot->AddKill();
+        KillerBot->AddKill(true);
         // A bot on a player's team: the elimination is its team's, as a player teammate's is.
         if (KillerBot->IsOnPlayersTeam())
         {
@@ -3906,6 +4065,31 @@ TArray<AFortPlayerPawnAthena*> FCoreAthenaBotManager::PlayerTeammatesOf(const FC
         if (Pawn && !Pawn->bIsDying && !Pawn->IsPendingKill())
         {
             Teammates.Add(Pawn);
+        }
+    }
+    return Teammates;
+}
+
+TArray<AFortPlayerControllerAthena*> FCoreAthenaBotManager::EliminatedPlayerTeammatesOf(const FCoreAthenaBotController* Bot) const
+{
+    TArray<AFortPlayerControllerAthena*> Teammates;
+    AFortGameStateAthena* GameState = AthenaGameStateOf(GetGameMode());
+    if (!GameState || !Bot->IsOnPlayersTeam())
+    {
+        return Teammates;
+    }
+    const bool bSquads = HasSquadsInTeams() && AFortPlayerStateAthena::HasSquadId();
+    for (APlayerState* PlayerState : static_cast<const TArray<APlayerState*>&>(GameState->PlayerArray))
+    {
+        AFortPlayerStateAthena* State = Cast<AFortPlayerStateAthena>(reinterpret_cast<UObject*>(PlayerState));
+        if (!State || static_cast<uint8_t>(State->TeamIndex) != Bot->GetTeam() || (bSquads && static_cast<uint8_t>(State->SquadId) != Bot->GetSquad()))
+        {
+            continue;
+        }
+        AFortPlayerControllerAthena* Player = Cast<AFortPlayerControllerAthena>(reinterpret_cast<UObject*>(State->GetOwner()));
+        if (Player && !Player->bMarkedAlive)
+        {
+            Teammates.Add(Player);
         }
     }
     return Teammates;
@@ -4568,6 +4752,7 @@ void FCoreAthenaBotManager::WatchPlayer(AFortPawn* Pawn, float Now)
     }
     Watch->Weapon = Weapon;
     Watch->Rounds = Rounds;
+    WatchPlayerFootsteps(Pawn, *Watch, Now);
 }
 
 bool FCoreAthenaBotManager::WasPlayerHurt(const AFortPawn* Player, float Now) const
@@ -4838,7 +5023,8 @@ void FCoreAthenaBotManager::RefreshLoot(float Now)
         }
         const bool bAmmo = Cast<UFortAmmoItemDefinition>(Definition) != nullptr;
         // A bandage, medkit, shield potion or Chug Jug (21.40's _Loot takes healing items too).
-        const bool bConsumable = !bWeapon && !bAmmo && Weapon && FCoreAthenaBotController::GetConsumableInfo(Definition) != nullptr;
+        // Or a throwable explosive.
+        const bool bConsumable = !bWeapon && !bAmmo && Weapon && (FCoreAthenaBotController::GetConsumableInfo(Definition) || FCoreAthenaBotController::GetThrowableInfo(Definition));
         // Wood, stone and metal on the floor, which bots take for building (CoreV2 #252).
         const bool bMaterial = !Weapon && FCoreAthenaBotController::MaterialKindOf(Definition) >= 0;
         const int32_t Stone = Ashton && !bWeapon && !bAmmo && !bConsumable && !bMaterial ? Ashton->FindStoneIndex(Cast<UFortWorldItemDefinition>(Definition)) : -1;

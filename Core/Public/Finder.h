@@ -10,6 +10,7 @@
 class ABuildingSMActor;
 class UBuildingStructuralSupportSystem;
 class UClass;
+class FOutputDeviceRedirector;
 class UFunction;
 class UObject;
 struct FVector;
@@ -268,6 +269,8 @@ namespace Finder
     // TWeakObjectPtr's Get or IsValid among them. Also add r64, imm32 (Displacement), the object pointer moved onto it.
     bool TakesMemberAddressAt(uintptr_t Function, int32_t Displacement);
     std::vector<uintptr_t> CallsTo(uintptr_t Target, bool bIncludeJumps);
+    // The first place in [Begin, End) with these bytes, -1 for any byte, or 0.
+    uintptr_t FindBytes(uintptr_t Begin, uintptr_t End, const int32_t* Pattern, size_t Length);
 
     int32_t VTableIndex(void** VTable, void* Function, int32_t MaxSlots);
     void** VTableContaining(uintptr_t Function, int32_t Slot, int32_t Slots);
@@ -314,6 +317,9 @@ namespace Finder
     // from FConfigCacheIni::InitializeConfigSystem; FConfigFile::CombineFromBuffer as ResolveConfigCombine finds it. Needs
     // no voice or online finders, so CoreRedirect can use it at its pak-signing takeover. False where any is missing.
     bool ResolvePurchaseFlowConfig();
+    // FCoreDelegates::ConfigReadyForUse and FConfigCacheIni::bIsReadyForUse, from the end of InitializeConfigSystem, and the
+    // delegate instance layout from that broadcast. Needs ResolvePurchaseFlowConfig's GConfig. Checked on 12.50 to 14.20.
+    bool ResolveConfigReadyForUse();
     // 5.21+: UFortHotfixManager's after-hotfix handler's FConfigCacheIni::GetArray, GConfig and GGameIni, and its call
     // that hashes the keychain it built from [HotfixedEncryptionKeys] (Sites::FortHotfixManagerKeyChainHashCall).
     bool ResolveHotfixedEncryptionKeys();
@@ -365,6 +371,9 @@ namespace Finder
     bool ResolveAbilitySystemLive();
     // Natives::UAbilitySystemComponent_AbilityCommittedCallbacks, once (game thread, after the engine's start; logged).
     bool ResolveAbilityCommittedCallbacksLive();
+    // AFortGameplayEffectDeliveryActor::OnExplodedDelegate, on the first call (game thread, the class loaded). False where
+    // the build has none that is found.
+    bool ResolveOnExplodedDelegateLive();
     // That and UAbilitySystemComponent's AbilityTargetDataMap, once (game thread; logged), on builds
     // whose AFortPlayerController has ClientConfirmTargetData (8.30 on), the only user.
     bool ResolveReplicatedTargetDataLive();
@@ -412,6 +421,12 @@ namespace Finder
     // AFortAthenaVehicle::PreviousLinearVelocity's offset (unreflected), from the vehicle's PutToSleep, which zeroes it. -1 when
     // not found.
     int32_t VehiclePreviousLinearVelocityOffset();
+    // The FHitResult's offset in FVehicleSpringInfo (unreflected), from the traces AFortAthenaVehicle::ComputeShocks runs for
+    // the Springs at SpringsOffset. -1 when not found.
+    int32_t VehicleSpringHitResultOffset(int32_t SpringsOffset);
+    // UFortVehicleMovementSet::PreAttributeChange's slot where its server part is stripped: it only jumps to its parent's. -1
+    // when no slot does.
+    int32_t VehicleMovementSetPreAttributeChangeSlot(void** SetVTable, void** ParentVTable);
     // ABuildingActor::GetStructuralGridWorldLocation's slot in the building actor's vtable, from the bRotateInPlaceGame bit
     // (its byte offset and mask) and BaseLocToPivotOffset. -1 when not found.
     int32_t BuildingActorGetStructuralGridWorldLocationSlot(int32_t RotateInPlaceByteOffset, uint8_t RotateInPlaceMask, int32_t BaseLocToPivotOffset);
@@ -424,6 +439,8 @@ namespace Finder
     int32_t DeployToVehicleOnOpenParachuteSlot(ptrdiff_t RoleOffset, ptrdiff_t SkydiveFlagsOffset, ptrdiff_t VehicleClassOffset, bool& bOutStripped);
     // Whether the function, or one it calls or jumps to directly, calls virtual slot Slot ([reg+Slot*8]).
     bool ReachesVirtualSlot(uintptr_t Function, int32_t Slot);
+    // Whether the build's FOutputDevice has its virtuals where Core's has them (Misc/OutputDevice.h), from GLog's own.
+    bool HasOutputDeviceLayout(const FOutputDeviceRedirector* Log);
     // 9.10+: AFortPlayerController::ForceEquipValidWeapon's slot, the one after SetFirstPersonCamera's (21.40 slots 724
     // and 725; 9.10 0x2C1 and 0x2C2, 9.20 0x2C4 and 0x2C5). -1 without the UFunction.
     int32_t ForceEquipValidWeaponSlot();
@@ -483,6 +500,8 @@ namespace Finder
         void* UpdateNeighbor = nullptr;
         ptrdiff_t NeighborsOffset = 0;
         ptrdiff_t NeighborEntriesOffset = 0;
+        // The size of an entry in that second map: 0x10 up to 14.10, 0x14 on 14.20.
+        int32_t NeighborEntrySize = 0;
     };
     bool ResolveFortCurieSpatialManagerLive(FFortCurieSpatialManagerCalls& OutCalls);
     // 13.00+: what the build keeps around the two stripped links between burning grass and burning buildings
@@ -644,6 +663,8 @@ namespace Finder
     bool ResolveRecastNavMeshTilesLive();
     // After it: dtNavMesh::addTile and NumActiveTiles where ResolveRecastNavMeshLive fails (13.00 to 13.40), for the island's saved tiles.
     bool ResolveDetourAddTileLive();
+    // After ResolveRecastNavMeshTilesLive: the size of a PendingDirtyTiles element. False where the code isn't as on 12.61 to 14.20.
+    bool ResolvePendingTileSizeLive();
     bool ResolveOutpostOwnerLive();
     bool ResolveBadgeScoresLive();
     // 10.40+: AFortGameMode::ProcessContestedBuildingRequests' three stripped create calls, its request map's offset in the
@@ -898,6 +919,9 @@ namespace Finder
     // 13.40+: UAthenaAIServiceLoot's register functions and octree (Natives::UAthenaAIServiceLoot_*), after
     // ResolvePhoebeLootLive. False on a build without the class.
     bool ResolveAthenaAIServiceLootLive();
+    // 13.40+: the two steps UAthenaAIServiceManager runs as the playlist's data loads (Natives::UAthenaAIServiceManager_*).
+    // False on a build without the class.
+    bool ResolveAthenaAIServiceManagerLive();
     // From 11.00: the offset on the bot's pawn of the multicast delegate UFortAthenaBTService_ManageWeapon's
     // OnBecomeRelevant (BecomeRelevant) adds its targeting handler to: mov r15, [rsi+PlayerBotPawn]; ...; add r15, imm32
     // (CL-9562734 0x12442C3/0x12442EC, CL-9603448 0x1244983/0x12449AC). Zero where not found.
@@ -918,6 +942,9 @@ namespace Finder
     // AFortGameModeAthena::StartEndGamePhase (Natives) where the pawn-death handler is intact (1.8), by its "%s won the
     // match!" log; kept as ResolveAthenaPawnDiedLive found it where that ran.
     bool ResolveStartEndGamePhaseLive();
+    // AFortGameModeAthena::StartEndGamePhaseTeam (Natives), by the log line that names its parameters. Builds without that
+    // line (up to 12.40) aren't searched: their parameters weren't checked.
+    bool ResolveStartEndGamePhaseTeamLive();
     // From 6.01: the player state's own store of a death and FDeathInfo::DeathCircumstance's value for a pawn (Natives),
     // the two calls the pawn's DBNO handling makes for the FDeathInfo it builds on the stack, after ToDeathCause (which
     // ResolveAthenaPawnDiedLive found). The offsets are the player state's: its DeathInfo, and DeathInfo's DeathCause,
@@ -1016,8 +1043,13 @@ namespace Finder
         // 11.00: the bound handler is a stub of its own that only destroys the FGameplayAttribute payload the delegate
         // passes it by value (4th argument), not the shared empty function.
         bool bAttributePayload = false;
+        // ApplyGadgetItemAttributeSet, only where it binds no stripped handler itself.
+        uintptr_t Function = 0;
     };
     FGadgetTrackedAttributeBind GadgetTrackedAttributeBind(ptrdiff_t TrackedAttributesOffset, bool bSingleItemGuid);
+    // The same for 14.30 on, where the inventory owner binds it: InventoryOwnerVTable is the controller's table of
+    // IFortInventoryOwnerInterface, and ItemInstanceIds counts from the interface. False, with Lea null, where it doesn't.
+    bool GadgetTrackedAttributeBindOfInterface(FGadgetTrackedAttributeBind& Bind, void** InventoryOwnerVTable);
     // AFortPlayerPawnAthena::BeginSkydiving (Natives::AFortPlayerPawnAthena_BeginSkydiving), for Battle Royale's player
     // bots. IsSkydivingOffset: AFortPlayerPawnAthena's bIsSkydiving, which it checks first.
     bool ResolveBotSkydiveLive(ptrdiff_t IsSkydivingOffset);
@@ -1208,6 +1240,9 @@ namespace Finder
     // AFortAthenaMutator's FortGameModeAthena_InitializeSafeZoneLocations and BeginPlay slots and the game mode's
     // AFortGameModeAthena_CenterSafeZoneLocations, off AFortAthenaMutator_Storm, which keeps both.
     bool ResolveStormMutatorLive(ptrdiff_t SafeZoneLocationsInitializedOffset);
+    // The vtable slot of the one virtual Function both calls itself and binds to a delegate (AFortAthenaMutator::BeginPlay's
+    // OnAllAdditionalPlaylistLevelsVisible, 14.20 0x21505B0: slot 0xD8), -1 if there isn't exactly one.
+    int32_t BoundVirtualIndex(uintptr_t Function);
     // The game's loop over an actor's mutators (Natives::FFortMutatorIterator_StartContext and _Next) and
     // AFortAthenaMutator's ApplyContextActor slot.
     bool ResolveMutatorIteratorLive();

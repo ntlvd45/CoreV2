@@ -1,6 +1,8 @@
 #include "pch.h"
 #include "Athena/FortAthenaVehicle.h"
 #include "Athena/FortAthenaFerretVehicle.h"
+#include "Athena/FortHoagieVehicle.h"
+#include "Abilities/FortVehicleMovementSet.h"
 #include "AbilitySystemBlueprintLibrary.h"
 #include "AbilitySystemComponent.h"
 #include "Components/PrimitiveComponent.h"
@@ -27,6 +29,7 @@
 #include "Templates/Casts.h"
 #include "UObject/Class.h"
 #include "UObject/ObjectKey.h"
+#include "UObject/UnrealType.h"
 #include "UObject/UObjectGlobals.h"
 #include "UObject/UObjectIterator.h"
 #include "Vehicles/FortVehicleSeatWeaponComponent.h"
@@ -274,6 +277,185 @@ void AFortAthenaVehicle::ServerUpdatePhysicsParams_Implementation(const FReplica
         Body->SetPhysicsLinearVelocity(State.LinearVelocity);
         Body->SetPhysicsAngularVelocityInRadians(State.AngularVelocity);
     }
+    UpdateSurfaceTypeVehicleOn();
+    // Not once it goes down: 0 is used up then.
+    if (!SetupToggleableShapeCollisionOG && AFortHoagieVehicle::HasServerCriticalHealth() && IsA(AFortHoagieVehicle::StaticClass())
+        && static_cast<AFortHoagieVehicle*>(this)->ServerCriticalHealth == 0.0f && GetHealth() > 1.0f)
+    {
+        InitServerCriticalHealth();
+    }
+#endif
+}
+
+bool AFortAthenaVehicle::HasVehicleAttributes()
+{
+    return StaticClass() && FReplicatedAthenaVehicleAttributes::StaticStruct() && Member_VehicleAttributes.IsAvailable();
+}
+
+void AFortAthenaVehicle::SetVehicleAttribute(const FName& AttributeName, float Value)
+{
+    const UProperty* const Property = FReplicatedAthenaVehicleAttributes::StaticStruct()->FindPropertyByName(AttributeName);
+    if (Property && Property->ElementSize == sizeof(float))
+    {
+        *reinterpret_cast<float*>(reinterpret_cast<uint8_t*>(&GetMember_VehicleAttributes()) + Property->GetOffset_ForInternal()) = Value;
+    }
+}
+
+// The material each wheel's last trace hit (null in the air), as of the driver's last state.
+static TMap<FWeakObjectPtr, TArray<FWeakObjectPtr>> WheelMaterials;
+
+// Whether the vehicles' surface ability acts on a surface (ice and lava, by the build's own tag table).
+static bool IsVehicleAbilitySurface(uint8_t Surface)
+{
+    static const TArray<uint8_t> Surfaces = []
+    {
+        TArray<uint8_t> Found;
+        const UFortGameData* const GameData = UFortAssetManager::Get().GetGameData();
+        UFortSurfaceTypeToSurfaceTypeTagMapping* const Mapping = GameData ? GameData->SurfaceTypeToSurfaceTypeTagMapping.LoadSynchronous() : nullptr;
+        for (int32_t Index = 0; Mapping && Index < Mapping->TypeToTagMapping.Num(); ++Index)
+        {
+            const FFortSurfaceTypeToSurfaceTypeTag& Entry = Mapping->TypeToTagMapping[Index];
+            const FName Tag = Entry.GetMember_SurfaceTypeTag().TagName;
+            if (Tag == FName(L"Fort.SurfaceType.Ice") || Tag == FName(L"Fort.SurfaceType.Lava"))
+            {
+                Found.Add(Entry.SurfaceType);
+            }
+        }
+        UE_LOG(LogFortVehicle, Log, TEXT("Vehicle surfaces: %d the vehicles' ability acts on"), Found.Num());
+        return Found;
+    }();
+    return Surfaces.Contains(Surface);
+}
+
+static uint8_t GetVehicleSurfaceType(const UObject* Material)
+{
+    const UProperty* const Property = Material ? Material->GetClass()->FindPropertyByName(FName(L"SurfaceType", FNAME_Find)) : nullptr;
+    return Property && Property->ElementSize == sizeof(uint8_t) ? *(reinterpret_cast<const uint8_t*>(Material) + Property->GetOffset_ForInternal()) : 0;
+}
+
+// 7.40 to 14.20 keep all of it but the writer of SurfaceTypeVehicleOn: OnRep_SurfaceTypeVehicleOn (14.10 0x1F65920,
+// 12.61 0x190CDB0, 10.40 0x119C170, 7.40 0xD1AAC0) sends the vehicle's ability system Event.Vehicle.SurfaceType.Changed with the surface's tag,
+// and GAB_SurfaceChange_Vehicle (the cars, quadcrasher, golf and shopping cart have it; boat and helicopter don't) answers it on
+// the server with the ice's effect or the lava's bounce. The cars' road, dirt and grass aren't part of it: those are
+// AFortDagwoodVehicle's TireSurfaces, which its own ComputeShocks (0x12E6900) fills.
+//
+// Where Epic's writer was isn't known; likely the vehicle's Update (slot 0x138 on 14.10), after ParallelUpdate's ComputeShocks has
+// traced the springs, but the dumps don't hold Update's body. It is intact code and ComputeShocks can run off the game thread, so
+// the springs' hits are read when the driver's state arrives, on the game thread. A state that finds the wheels on the materials
+// of the last one only compares them.
+void AFortAthenaVehicle::UpdateSurfaceTypeVehicleOn()
+{
+#if WITH_SERVER_CODE
+    if (SpringPhysMaterialOffset < 0)
+    {
+        return;
+    }
+    const int32_t NumSprings = Springs.Num();
+    const FWeakObjectPtr Key(this);
+    if (!WheelMaterials.Find(Key))
+    {
+        // Driven for the first time: the entries of the vehicles that are gone go.
+        for (auto It = WheelMaterials.CreateIterator(); It; ++It)
+        {
+            if (!It.Key().IsValid())
+            {
+                It.RemoveCurrent();
+            }
+        }
+    }
+    TArray<FWeakObjectPtr>& Materials = WheelMaterials.FindOrAdd(Key);
+    const auto GetMaterial = [this](int32_t Index) -> const FWeakObjectPtr&
+    {
+        return *reinterpret_cast<const FWeakObjectPtr*>(reinterpret_cast<const uint8_t*>(&Springs[Index]) + SpringPhysMaterialOffset);
+    };
+    bool bChanged = Materials.Num() != NumSprings;
+    for (int32_t Index = 0; Index < NumSprings && !bChanged; ++Index)
+    {
+        bChanged = !(Materials[Index] == GetMaterial(Index));
+    }
+    if (!bChanged)
+    {
+        return;
+    }
+
+    bool bWasOnGround = false;
+    for (const FWeakObjectPtr& Material : Materials)
+    {
+        bWasOnGround |= Material.IsValid();
+    }
+    Materials.Empty();
+    // The surface most of the wheels on the ground are on, the first one's on a tie.
+    TArray<uint8_t> Surfaces;
+    for (int32_t Index = 0; Index < NumSprings; ++Index)
+    {
+        Materials.Add(GetMaterial(Index));
+        if (const UObject* const Material = Materials[Index].Get())
+        {
+            Surfaces.Add(GetVehicleSurfaceType(Material));
+        }
+    }
+    if (Surfaces.Num() == 0)
+    {
+        // In the air it keeps the last one: the ability counts the lava's bounces up while nothing else is touched.
+        return;
+    }
+    uint8_t Surface = Surfaces[0];
+    int32_t MostWheels = 0;
+    for (const uint8_t Candidate : Surfaces)
+    {
+        int32_t Wheels = 0;
+        for (const uint8_t Other : Surfaces)
+        {
+            Wheels += Other == Candidate ? 1 : 0;
+        }
+        if (Wheels > MostWheels)
+        {
+            Surface = Candidate;
+            MostWheels = Wheels;
+        }
+    }
+
+    // On the same surface the OnRep only sends the event for those the game data lets send it again
+    // (UFortGameData::GetPhysicalSurfaceTypeAllowsEventRetriggering, the lava), so a vehicle that lands on it bounces again.
+    const uint8_t PreviousSurfaceOn = SurfaceTypeVehicleOn;
+    const bool bOnAbilitySurface = IsVehicleAbilitySurface(Surface);
+    if (Surface == PreviousSurfaceOn && (!bOnAbilitySurface || bWasOnGround))
+    {
+        return;
+    }
+    // Every surface goes to the clients: the driftboard's trail turns to snow or water by it (7.40 0x15EC750, 10.40 0x1CA6E50,
+    // 14.20 0x2E7B0FD: 8 is water, 23 and 24 snow).
+    SurfaceTypeVehicleOn = Surface;
+    // Core's: the server runs the OnRep only for a change to or from a surface the ability acts on. On the others it does nothing
+    // but end what it did on ice or lava, so a car that goes from a road to the grass doesn't run it.
+    if (!bOnAbilitySurface && !IsVehicleAbilitySurface(PreviousSurfaceOn))
+    {
+        return;
+    }
+    Reflection::FParams Params(FindStaticFunction_OnRep_SurfaceTypeVehicleOn());
+    Params.Set<uint8_t>(L"PreviousSurfaceOn", PreviousSurfaceOn);
+    Params.Call(this);
+#endif
+}
+
+void AFortAthenaVehicle::HookSurfaceType()
+{
+#if WITH_SERVER_CODE
+    if (!StaticClass() || !UFortVehicleMovementSet::StaticClass() || !HasVehicleAttributes() || !Member_SurfaceTypeVehicleOn.IsAvailable() || !Member_Springs.IsAvailable()
+        || !FindStaticFunction_OnRep_SurfaceTypeVehicleOn() || !UFortGameData::HasSurfaceTypeToSurfaceTypeTagMapping())
+    {
+        return;
+    }
+    const UScriptStruct* const HitStruct = FindObject<UScriptStruct>(nullptr, L"/Script/Engine.HitResult");
+    const UScriptStruct* const SpringStruct = FVehicleSpringInfo::StaticStruct();
+    const UProperty* const MaterialProperty = HitStruct ? HitStruct->FindPropertyByName(FName(L"PhysMaterial", FNAME_Find)) : nullptr;
+    const int32_t Offset = SpringStruct && MaterialProperty && MaterialProperty->ElementSize == sizeof(FWeakObjectPtr) ? Finder::VehicleSpringHitResultOffset(Member_Springs.GetOffsetChecked()) : -1;
+    // Both halves or neither.
+    if (Offset > 0 && Offset + HitStruct->GetPropertiesSize() <= SpringStruct->GetPropertiesSize() && UFortVehicleMovementSet::HookVTables())
+    {
+        SpringPhysMaterialOffset = Offset + MaterialProperty->GetOffset_ForInternal();
+    }
+    UE_LOG(LogFortVehicle, Log, TEXT("Finder: ice and lava under the vehicles' wheels are %s (a spring's hit 0x%X)"), SpringPhysMaterialOffset > 0 ? TEXT("restored") : TEXT("not restored"), Offset);
 #endif
 }
 
@@ -806,12 +988,43 @@ void AFortAthenaVehicle::HookImpactDamage()
 #endif
 }
 
+// 21.40's AFortAthenaVehicle::BeginPlay (0x148E968B7) fills it from the configs' ServerExtraHealth, the later name. 12.21 to 14.20
+// only take damage off it (12.61 0x84C8F0, 14.10 0xFF90A0) and read it (0x853990, 0xFFFF70): left at 0, the Choppa exploded as soon as
+// its health was gone. 13.00+ runs this from BeginPlay's SetupToggleableShapeCollision. BeginPlay before it (12.61 0x18FC8C0, the
+// Choppa's 0x84AFD0) has no emptied call left, so there the placed vehicles get it as they are rolled (RollGatedPlacedVehicles), any
+// other Choppa from its driver's first state.
+void AFortAthenaVehicle::InitServerCriticalHealth()
+{
+    AFortHoagieVehicle* const Choppa = Role == ROLE_Authority && AFortHoagieVehicle::HasServerCriticalHealth() && UFortHoagieVehicleConfigs::HasCriticalHealth()
+        ? Cast<AFortHoagieVehicle>(reinterpret_cast<UObject*>(this)) : nullptr;
+    if (!Choppa || Choppa->ServerCriticalHealth != 0.0f)
+    {
+        return;
+    }
+    // GetVehicleConfigs is found for 13.00+ only.
+    const UFortHoagieVehicleConfigs* Configs = nullptr;
+    if (Natives::IFortVehicleInterface_GetVehicleConfigsIndex >= 0)
+    {
+        Configs = Cast<UFortHoagieVehicleConfigs>(GetVehicleConfigs());
+    }
+    else
+    {
+        Configs = Choppa->FortHoagieVehicleConfigs;
+    }
+    if (Configs)
+    {
+        Choppa->ServerCriticalHealth = Configs->CriticalHealth;
+        UE_LOG(LogFortVehicle, Log, TEXT("%s can take %.0f more damage once it goes down"), *GetName(), static_cast<float>(Choppa->ServerCriticalHealth));
+    }
+}
+
 void AFortAthenaVehicle::SetupToggleableShapeCollisionHK(AFortAthenaVehicle* This)
 {
     if (OnVehicleHitFunction && This->Role == ROLE_Authority)
     {
         This->OnActorHit.AddUniqueDynamic(This, OnVehicleHitFunction->GetFName());
     }
+    This->InitServerCriticalHealth();
     This->SetupToggleableShapeCollision();
 }
 
@@ -896,6 +1109,7 @@ void AFortAthenaVehicle::HookVTables()
 {
     HookDamageableParts();
     HookImpactDamage();
+    HookSurfaceType();
     ResolvePhysicsStateMembers(FindStaticFunction_ServerMove() ? FindStaticFunction_ServerMove() : FindStaticFunction_ServerUpdatePhysicsParams());
     RestoreStrippedImplementation(L"AFortAthenaVehicle::ServerUpdatePhysicsParams_Implementation", FindStaticFunction_ServerUpdatePhysicsParams(), reinterpret_cast<void*>(&ServerUpdatePhysicsParams_ImplementationHK));
     RestoreStrippedImplementation(L"AFortPhysicsPawn::ServerMove_Implementation", FindStaticFunction_ServerMove(), reinterpret_cast<void*>(&ServerMove_ImplementationHK));

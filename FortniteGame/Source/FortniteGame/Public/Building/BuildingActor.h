@@ -7,6 +7,8 @@
 
 
 class AController;
+class AFortPlayerController;
+class ABuildingSMActor;
 class AFortPlayerState;
 class UAbilitySystemComponent;
 struct FGameplayEffectContextHandle;
@@ -87,6 +89,9 @@ public:
     static bool HasBuildingAttributeSet() { return Member_BuildingAttributeSet.IsAvailable(); }
     // Replicated. TakeDamage (4.2 0xABF040) does nothing to an invulnerable building; MakeBuildingActorsGod flips it.
     DefineBitfieldUProperty(bIsInvulnerable)
+    // Off, none of its components goes into the navmesh (IsComponentRelevantForNavigation, 14.20 0x226AD30).
+    DefineBitfieldUProperty(bIsNavigationRelevant)
+    static bool HasNavigationRelevance() { return Member_bIsNavigationRelevant.IsAvailable(); }
     static bool HasInvulnerable() { return Member_bIsInvulnerable.IsAvailable(); }
 
     float GetHealth() const;
@@ -97,6 +102,9 @@ public:
     bool CountsTowardStructureLimit() const;
     float GetMaxHealth() const;
     FVector GetCentroid() const;
+    // Core's: whether a piece of Piece's class (its default object or an actor) placed at PieceTransform destroys this
+    // actor, which the grid's query listed as in its way.
+    bool IsDestroyedByPlacementOf(const ABuildingSMActor* Piece, const FTransform& PieceTransform) const;
     // Epic's virtual (21.40 slot 343, Natives::ABuildingActor_GetStructuralGridWorldLocationIndex): where the piece with
     // its pivot at Location and Rotation sits on the structural grid; a null argument takes the actor's own.
     FVector GetStructuralGridWorldLocation(const FVector* Location = nullptr, const FRotator* Rotation = nullptr) const;
@@ -126,9 +134,9 @@ public:
     // AFortPlayerController::ServerAttemptInteract calls it. 11.20's implementation (0x1583200, interface slot 7) runs
     // CanInteract (0x155DD20: an IT_Simple on an actor whose interaction time is above 0 is refused) and then
     // BlueprintOnInteract(Pawn). Both read the pawn from the unreflected weak pointer just before InteractComponent (+0x14
-    // on 11.20, after RequestingPlayerController; +0xC on 3.1), so it goes there too. RequestingPlayerController stays
-    // null: a bot has no player controller.
-    bool ServerOnAttemptInteract(AFortPawn* InteractingPawn, bool bLongPress, UObject* InteractComponent = nullptr, const FVector* InteractPoint = nullptr);
+    // on 11.20, after RequestingPlayerController; +0xC on 3.1), so it goes there too. RequestingPlayerController is null
+    // unless given: a bot has no player controller.
+    bool ServerOnAttemptInteract(AFortPawn* InteractingPawn, bool bLongPress, UObject* InteractComponent = nullptr, const FVector* InteractPoint = nullptr, AFortPlayerController* RequestingPlayerController = nullptr);
 
     void PostInitializeComponents();
     static void HookVTables();

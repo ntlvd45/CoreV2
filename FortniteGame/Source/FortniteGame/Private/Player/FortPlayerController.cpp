@@ -4,6 +4,7 @@
 #include "Abilities/FortAbilityKit.h"
 #include "Abilities/FortGameplayAbility_RangedWeapon.h"
 #include "Athena/FortGameModeAthena.h"
+#include "Athena/FortGameStateAthena.h"
 #include "Athena/FortPlayerControllerAthena.h"
 #include "Athena/FortPlayerControllerAthenaXPComponent.h"
 #include "Athena/FortPlayerPawnAthena.h"
@@ -20,7 +21,9 @@
 #include "Configuration.h"
 #include "Containers/Map.h"
 #include "Containers/StringConv.h"
+#include "Creative/FortActorOptionsComponent.h"
 #include "Creative/FortLevelSaveComponent.h"
+#include "Creative/FortVolume.h"
 #include "Engine/World.h"
 #include "FortAssetManager.h"
 #include "FortGameData.h"
@@ -465,6 +468,35 @@ static void AskCheatPermission(const FString& Key, const FString& AccountId, con
     });
 }
 
+// The pawn of a player whose profiles came late. AFortPlayerController::CanRestartPlayer (12.00 slot 0x19C, 14.20 0x2ABD1B0)
+// refuses one while they are fetched ("IsFinalizingMcpLogin() returned true"), and the game mode asks it twice at most: as
+// the match starts and in OnReadyToStartMatch (14.20 0x2B321D0: PlayerCanRestart, then RestartPlayer), which this repeats
+// once. Epic's own second request, if its server had one, isn't in the builds: Login's completion is unbound.
+static void RestartPlayerAfterMcpLogin(AFortPlayerController* PlayerController)
+{
+#if WITH_SERVER_CODE
+    UWorld* const World = PlayerController->GetWorld();
+    AFortGameMode* const GameMode = World ? Cast<AFortGameMode>(reinterpret_cast<UObject*>(World->GetAuthGameMode())) : nullptr;
+    AFortPlayerState* const FortPlayerState = Cast<AFortPlayerState>(reinterpret_cast<UObject*>(static_cast<APlayerState*>(PlayerController->PlayerState)));
+    // Only the first pawn: a player who had one (bHasStartedPlaying) is dead or respawns the mode's own way. A player who
+    // isn't ready yet is asked for by their report, and PlayerCanRestart refuses a spectator.
+    if (!GameMode || !FortPlayerState || FortPlayerState->bHasStartedPlaying || PlayerController->Pawn || !PlayerController->bReadyToStartMatch)
+    {
+        return;
+    }
+    // Not once a bus has flown: it takes the players along without a pawn, and they get theirs as they jump.
+    AFortGameStateAthena* const GameState = Cast<AFortGameStateAthena>(reinterpret_cast<UObject*>(World->GetGameState()));
+    const bool bBusHasFlown = GameState && GameState->GamePhase > EAthenaGamePhase::GetWarmup() && AFortGameStateAthena::HasAircraftStartTime() && GameState->AircraftStartTime > 0.0f;
+    const bool bCanRestart = !bBusHasFlown && GameMode->PlayerCanRestart(PlayerController);
+    if (bCanRestart)
+    {
+        GameMode->RestartPlayer(PlayerController);
+    }
+    UE_LOG(LogFort, Log, TEXT("Late profiles: %s was ready before they came in, %s"), *GetNameSafe(PlayerController),
+        PlayerController->Pawn ? TEXT("has a pawn now") : bBusHasFlown ? TEXT("the bus gives the pawn") : bCanRestart ? TEXT("but got no pawn") : TEXT("the game mode gives none now"));
+#endif
+}
+
 // Epic's InitializeMcpProfile (21.40 0x14AB5AC30, 12.61 0xFFFF80099B3AB4A0, 1.7.2 0x7FF74EEC0CF0) is intact in every
 // build and called by Epic's own AFortGameMode::Login (21.40 0x149E2A103, 12.61 0xFFFF80099AE8D560, 1.7.2 0x7FF74EC2ED50),
 // ReceivedPlayer and SeamlessTravelFrom. It only sets up the profiles: ReinitializeAllMcpProfiles (21.40 0x14AB87840,
@@ -476,6 +508,24 @@ static void AskCheatPermission(const FString& Key, const FString& AccountId, con
 // So Core's setup runs right after Epic's call returns, the first moment the world inventory exists.
 bool AFortPlayerController::InitializeMcpProfile(const void* OnComplete)
 {
+#if WITH_SERVER_CODE
+    // Login passes an unbound OnComplete, and a player whose profiles come after both their ready report and the match's
+    // start is never asked for again (RestartPlayerAfterMcpLogin): Core's own completion goes in its place.
+    TBaseDelegate<void, const FMcpQueryResult&> OnProfilesSynchronized;
+    if (bMcpLoginBlocksRestart && Role == ROLE_Authority && OnComplete && !static_cast<const FDelegateBase*>(OnComplete)->IsBound())
+    {
+        OnProfilesSynchronized.CopyFrom(TBaseDelegate<void, const FMcpQueryResult&>::CreateWeakLambda(this, [this](const FMcpQueryResult&)
+        {
+            // UFortRegisteredPlayerInfo::UpdateSynchronizeRequest (14.20 0x26AC960) runs this before it takes the request
+            // off the list that CanRestartPlayer asks, so the player is still refused here.
+            if (UWorld* const World = GetWorld())
+            {
+                World->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this, [this]() { RestartPlayerAfterMcpLogin(this); }));
+            }
+        }));
+        OnComplete = &OnProfilesSynchronized;
+    }
+#endif
     const bool bInitialized = InitializeMcpProfileOG(this, OnComplete);
 
 #if WITH_SERVER_CODE
@@ -556,6 +606,7 @@ void AFortPlayerController::ServerSetPartyOwner(const FUniqueNetIdRepl& PartyOwn
 
 static void AddHeroAbilityKitGadgetsToQuickBars(AFortPlayerController* PlayerController);
 static void ApplyHomebaseGadgets(AFortPlayerController* PlayerController);
+static void RemoveSurplusBuildingTools(AFortPlayerController* PlayerController);
 static bool ApplyHeroLoadoutGadgetsAndItems(AFortPlayerController* PlayerController);
 static void EndWeaponAbilities(AFortPlayerController* PlayerController, AFortWeapon* Weapon);
 
@@ -851,6 +902,7 @@ void AFortPlayerController::Possess(APawn* InPawn)
     // TryAddToQuickBar 0x1438C20 for each item not yet on its quickbars).
     if (Role == ROLE_Authority && (Bars || !HasQuickBars()) && MyFortPawn && !bDisguisePossess && !AFortGameModeAthena::GetCurrent(this))
     {
+        RemoveSurplusBuildingTools(this);
         AddHeroAbilityKitGadgetsToQuickBars(this);
         ApplyHarvestingTool();
         ApplyHomebaseGadgets(this);
@@ -1058,6 +1110,68 @@ void AFortPlayerController::InitializeInventory(const TStructArray<FItemDefiniti
         ForceNetUpdate();
         UE_LOG(LogFort, Log, TEXT("InitializeInventory: %s's world and hero inventories are ready for its quickbars (%d items)"), *GetNameSafe(this), Instances.Num());
     }
+#endif
+}
+
+// Core gives the building pieces and the edit tool in InitializeInventory, inside Login. Epic's server made the inventories
+// at the player's restart, once their profiles were in (CanRestartPlayer: "IsFinalizingMcpLogin() returned true and must be
+// false for ConstructInventories to succeed"), so it gave only what the saved backpack lacked. A backpack that was saved with
+// its own set brings it after Core's, both are saved, and every zone left five more tools in the profile. By the first
+// Possess the backpack is in: one of each stays, the one on a quickbar, or the first. Only the two exact classes: this
+// deletes what the player saved, so no other kind of item may be taken for one (21.40's UFortSmartBuildingItemDefinition
+// derives from the first).
+static void RemoveSurplusBuildingTools(AFortPlayerController* PlayerController)
+{
+#if WITH_SERVER_CODE
+    AFortInventory* Inventory = PlayerController->WorldInventory;
+    static UClass* const BuildingItemClass = FindObject<UClass>(nullptr, L"/Script/FortniteGame.FortBuildingItemDefinition");
+    static UClass* const EditToolClass = FindObject<UClass>(nullptr, L"/Script/FortniteGame.FortEditToolItemDefinition");
+    if (!Inventory || !AFortPlayerController::HasInventoryRemovalHook())
+    {
+        return;
+    }
+
+    AFortQuickBars* Bars = PlayerController->QuickBars;
+    FFortItemList& ItemList = Inventory->Inventory;
+    TArray<UFortWorldItem*>& Instances = ItemList.ItemInstances;
+    TMap<const UFortItemDefinition*, FGuid> Kept;
+    TArray<FGuid> Surplus;
+    for (int32_t Index = 0; Index < Instances.Num(); ++Index)
+    {
+        FFortItemEntry* ItemEntry = Instances[Index] ? &static_cast<FFortItemEntry&>(Instances[Index]->ItemEntry) : nullptr;
+        const UFortItemDefinition* ItemDefinition = ItemEntry ? static_cast<UFortItemDefinition*>(ItemEntry->ItemDefinition) : nullptr;
+        UClass* const ItemClass = ItemDefinition ? ItemDefinition->GetClass() : nullptr;
+        if (!ItemClass || (ItemClass != BuildingItemClass && ItemClass != EditToolClass))
+        {
+            continue;
+        }
+        const FGuid ItemGuid = ItemEntry->ItemGuid;
+        FGuid* const KeptItem = Kept.Find(ItemDefinition);
+        if (!KeptItem)
+        {
+            Kept.Add(ItemDefinition, ItemGuid);
+        }
+        else if (Bars && !Bars->ContainsItem(*KeptItem) && Bars->ContainsItem(ItemGuid))
+        {
+            Surplus.Add(*KeptItem);
+            *KeptItem = ItemGuid;
+        }
+        else
+        {
+            Surplus.Add(ItemGuid);
+        }
+    }
+    if (Surplus.Num() == 0)
+    {
+        return;
+    }
+
+    int32_t Removed = 0;
+    for (const FGuid& ItemGuid : Surplus)
+    {
+        Removed += UFortKismetLibrary::K2_RemoveItemFromPlayerByGuid(PlayerController, ItemGuid, -1, true);
+    }
+    UE_LOG(LogFort, Log, TEXT("Possess: %s's backpack had %d surplus building tools, %d removed"), *GetNameSafe(PlayerController), Surplus.Num(), Removed);
 #endif
 }
 
@@ -4427,6 +4541,8 @@ void AFortPlayerController::HookClientNatives()
 
 void AFortPlayerController::Hook()
 {
+    bMcpLoginBlocksRestart = Natives::IDelegateInstance_GetHandleIndexResolved && HasReadyToStartMatch() && AGameModeBase::FindStaticFunction_PlayerCanRestart() && AGameModeBase::FindStaticFunction_RestartPlayer()
+        && !Finder::StringRefs(L"AFortPlayerController::CanRestartPlayer() failed because IsFinalizingMcpLogin() returned true and must be false for ConstructInventories to succeed.").empty();
     // A post-call detour on intact code, kept because Epic's inventory and quickbar grant has no surviving call site,
     // stub or delegate (AFortPlayerController::InitializeMcpProfile's comment).
     Hooks::Detour(L"AFortPlayerController::InitializeMcpProfile", reinterpret_cast<void*>(Natives::AFortPlayerController_InitializeMcpProfile), &InitializeMcpProfileHK, &InitializeMcpProfileOG);
@@ -4560,5 +4676,145 @@ void AFortPlayerController::HookForceEquipValidWeaponVTables()
         }
     }
     UE_LOG(LogFortPlayerController, Log, TEXT("Finder: AFortPlayerController::ForceEquipValidWeapon (slot 0x%X) is stripped, restored in %d controller classes"), Index, Swapped);
+#endif
+}
+
+#if WITH_SERVER_CODE
+// Intact code is wrapped here by the owner's exception (2026-12-25), for these two requests only. Epic's own bodies check
+// nothing about the sender (ServerUpdateActorOptions_Implementation 13.40 0x29864F0, 14.10 0x2A96E60, 14.20 0x2AFE560,
+// 21.40 0x14AB975E0; ServerUpdateMessageComponents_Implementation 13.40 0x29872C0, 14.10 0x2A97C30, 14.20 0x2AFF330, 21.40 0x14AB9AE60):
+// only the client's menu, which doesn't open without edit rights, kept a guest from changing somebody's devices.
+static FNativeFuncPtr ServerUpdateActorOptionsNative = nullptr;
+static FNativeFuncPtr ServerUpdateMessageComponentsNative = nullptr;
+
+// UFortMinigameItemContainerComponent::CanEditItemContainer's tests (14.20 0x27E10E0), which the item list's request asks
+// of its sender: the edit rights, an island that isn't read-only or never saved, and the device on that island. Else the
+// options menu's own CanEditOptionsComponent, so that no menu that opens is refused.
+static bool CanEditDevice(AFortPlayerControllerAthena* PlayerController, AActor* Device)
+{
+    AFortVolumeManager* const VolumeManager = AFortVolumeManager::Get(PlayerController);
+    APlayerState* const PlayerState = static_cast<APlayerState*>(PlayerController->PlayerState);
+    if (!VolumeManager || !PlayerState)
+    {
+        return true;
+    }
+    if (!PlayerController->CanPlayerCreateInCurrentVolume())
+    {
+        return false;
+    }
+    AFortVolume* const Volume = VolumeManager->GetVolumeForPlayerState(PlayerState);
+    AFortVolume* const DeviceVolume = VolumeManager->GetVolumeForActor(Device);
+    // Battle Lab's volume may be one that never saves; its players may all create there.
+    UWorld* const World = static_cast<const UObject*>(PlayerController)->GetWorld();
+    const AFortGameStateAthena* const GameState = World ? Cast<AFortGameStateAthena>(reinterpret_cast<UObject*>(World->GetGameState())) : nullptr;
+    const bool bBattleLab = GameState && GameState->IsBattleLabModePlaylist();
+    const bool bLocked = Volume && !bBattleLab && (static_cast<uint8_t>(Volume->VolumeState) == 1 || (AFortVolume::HasNeverAllowSaving() && Volume->bNeverAllowSaving));
+    if (!bLocked && (!DeviceVolume || DeviceVolume == Volume))
+    {
+        return true;
+    }
+    AFortPawn* const Pawn = Cast<AFortPawn>(reinterpret_cast<UObject*>(PlayerController->GetPawn()));
+    if (Pawn && UFortActorOptionsComponent::FindStaticFunction_CanEditOptionsComponent())
+    {
+        for (UActorComponent* const Component : Device->GetComponentsByClass(UFortActorOptionsComponent::StaticClass()))
+        {
+            if (static_cast<UFortActorOptionsComponent*>(Component)->CanEditOptionsComponent(Pawn))
+            {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static void LogRefusedDeviceChange(const AFortPlayerControllerAthena* PlayerController, const AActor* Device)
+{
+    static TArray<FWeakObjectPtr> Logged;
+    Logged.RemoveAll([](const FWeakObjectPtr& Player) { return !Player.Get(); });
+    const FWeakObjectPtr Player(reinterpret_cast<const UObject*>(PlayerController));
+    if (!Logged.Contains(Player))
+    {
+        Logged.Add(Player);
+        UE_LOG(LogFortPlayerController, Log, TEXT("Creative: %s may not change %s's settings, refused (logged once per player)"), *GetNameSafe(reinterpret_cast<const UObject*>(PlayerController)),
+            *GetNameSafe(reinterpret_cast<const UObject*>(Device)));
+    }
+}
+
+// A parameter of a request that came through ProcessEvent (no bytecode), read without stepping it.
+template <typename ParameterType>
+static const ParameterType* PeekParameter(FFrame& Stack, const UFunction* Function, const wchar_t* Name)
+{
+    const UProperty* const Property = !Stack.Code && Stack.Locals ? Function->FindPropertyByName(FName(Name, FNAME_Find)) : nullptr;
+    return Property && Property->ElementSize == sizeof(ParameterType) ? Property->ContainerPtrToValuePtr<ParameterType>(static_cast<const uint8_t*>(Stack.Locals)) : nullptr;
+}
+
+DEFINE_FUNCTION(AFortPlayerController::execServerUpdateActorOptions)
+{
+    AActor* const* const Target = PeekParameter<AActor*>(P_STACK, FindStaticFunction_ServerUpdateActorOptions(), L"OptionsTarget");
+    AFortPlayerControllerAthena* const PlayerController = Cast<AFortPlayerControllerAthena>(Context);
+    if (!PlayerController || !Target || !*Target || CanEditDevice(PlayerController, *Target))
+    {
+        // It steps the parameters itself.
+        ServerUpdateActorOptionsNative(Context, TheStack, Z_Param__Result);
+        return;
+    }
+    P_GET_OBJECT(AActor, Z_Param_OptionsTarget);
+    P_GET_STRUCT(TArray<FString>, Z_Param_OptionsKeys);
+    P_GET_STRUCT(TArray<FString>, Z_Param_OptionsValues);
+    P_FINISH;
+    // Nothing goes back: the client's menu changes nothing itself (14.20 0x58275B0 only sends this), so it shows the
+    // replicated values when it opens again.
+    LogRefusedDeviceChange(PlayerController, Z_Param_OptionsTarget);
+}
+
+DEFINE_FUNCTION(AFortPlayerController::execServerUpdateMessageComponents)
+{
+    const TArray<UActorComponent*>* const Components = PeekParameter<TArray<UActorComponent*>>(P_STACK, FindStaticFunction_ServerUpdateMessageComponents(), L"ModifiedComponents");
+    AFortPlayerControllerAthena* const PlayerController = Cast<AFortPlayerControllerAthena>(Context);
+    AActor* Refused = nullptr;
+    for (int32_t Index = 0; PlayerController && Components && !Refused && Index < Components->Num(); ++Index)
+    {
+        const UActorComponent* const Component = (*Components)[Index];
+        AActor* const Device = Component ? Component->GetOwner() : nullptr;
+        Refused = Device && !CanEditDevice(PlayerController, Device) ? Device : nullptr;
+    }
+    if (!Refused)
+    {
+        ServerUpdateMessageComponentsNative(Context, TheStack, Z_Param__Result);
+        return;
+    }
+    P_GET_STRUCT(TArray<UActorComponent*>, Z_Param_ModifiedComponents);
+    P_GET_STRUCT(TArray<FGameplayTagContainer>, Z_Param_NewChannelIds);
+    P_FINISH;
+    LogRefusedDeviceChange(PlayerController, Refused);
+}
+#endif
+
+void AFortPlayerController::HookActorOptionsNatives()
+{
+#if WITH_SERVER_CODE
+    UFunction* const Options = StaticClass() ? FindStaticFunction_ServerUpdateActorOptions() : nullptr;
+    UFunction* const Channels = StaticClass() ? FindStaticFunction_ServerUpdateMessageComponents() : nullptr;
+    if ((!Options && !Channels) || ServerUpdateActorOptionsNative || ServerUpdateMessageComponentsNative)
+    {
+        return;
+    }
+    const bool bCanCheck = AFortPlayerControllerAthena::StaticClass() && AFortPlayerControllerAthena::FindStaticFunction_CanPlayerCreateInCurrentVolume()
+        && UFortActorOptionsComponent::StaticClass() && AFortVolumeManager::FindStaticFunction_GetVolumeForPlayerState() && AFortVolumeManager::FindStaticFunction_GetVolumeForActor()
+        && AFortVolume::VolumeStateOffset() >= 0 && ((Natives::FFrame_Locals >= 0 && Natives::FFrame_StepExplicitProperty) || Finder::ResolveScriptFrame());
+    const bool bOptions = bCanCheck && Options && Options->GetNativeFunc() && Options->NumParms == 3;
+    const bool bChannels = bCanCheck && Channels && Channels->GetNativeFunc() && Channels->NumParms == 2;
+    if (bOptions)
+    {
+        ServerUpdateActorOptionsNative = Options->GetNativeFunc();
+        Options->SetNativeFunc(&execServerUpdateActorOptions);
+    }
+    if (bChannels)
+    {
+        ServerUpdateMessageComponentsNative = Channels->GetNativeFunc();
+        Channels->SetNativeFunc(&execServerUpdateMessageComponents);
+    }
+    UE_LOG(LogFortPlayerController, Log, TEXT("Hook AFortPlayerController: edit rights asked by ServerUpdateActorOptions %s, by ServerUpdateMessageComponents %s"),
+        bOptions ? TEXT("true") : TEXT("false (as the build has it)"), bChannels ? TEXT("true") : TEXT("false (as the build has it)"));
 #endif
 }

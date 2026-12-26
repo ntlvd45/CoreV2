@@ -26,6 +26,8 @@
 #include "FortGameFeaturePluginManager.h"
 #include "FortAthenaMutator_CobaltHighTower.h"
 #include "FortAthenaMutator_InventoryOverride_CobaltHighTower.h"
+#include "FortAthenaMutator_Argon.h"
+#include "FortAthenaMutator_Hydrogen.h"
 #include "FortAthenaMutator_Nitrogen.h"
 #include "FortDagwoodVehicle.h"
 #include "FortGameFrameworkComponent_EventMode.h"
@@ -46,6 +48,7 @@
 #include "Athena/Tutorial/FortAthenaTutorialBase.h"
 #include "Athena/Mutators/FortAthenaMutator_Encounter.h"
 #include "Athena/Mutators/FortAthenaMutator_Wax.h"
+#include "Athena/Mutators/FortAthenaMutator_GameModeBase.h"
 #include "Athena/Mutators/FortAthenaMutator_GG.h"
 #include "Athena/Mutators/FortAthenaMutator_GiveItemsAtGamePhaseStep.h"
 #include "Athena/Mutators/FortAthenaMutator_GiveItemsAtPhase.h"
@@ -143,6 +146,7 @@
 #include "Pawns/FortMovementComp_GroundSpline.h"
 #include "Athena/Mutators/FortAthenaMutator_Uranium.h"
 #include "Athena/Mutators/FortAthenaMutator_RespawnWave.h"
+#include "Athena/Mutators/FortAthenaMutator_RoundHelper.h"
 #include "Athena/Mutators/RegisterWithMutatorComponent.h"
 #include "Pawns/FortPlayerPawn.h"
 #include "Quests/FortQuestManager.h"
@@ -602,6 +606,12 @@ static void InstallHooks()
             // 14.10's Marvel Knockout: the rounds and each round's powers (stripped).
             AFortAthenaMutator_CobaltHighTower::HookVTables();
             AFortAthenaMutator_InventoryOverride_CobaltHighTower::HookVTables();
+            // 14.20+'s modes with rules of their own: their warmup waits until the mode is set up (stripped).
+            AFortAthenaMutator_GameModeBase::HookVTables();
+            // 14.20's Marvel Takeover: the capture points, the storm circle's way and the win (stripped).
+            AFortAthenaMutator_Hydrogen::HookVTables();
+            // 14.30's Rally Royale: the route, the cars, the start, the race's order and its end (stripped).
+            AFortAthenaMutator_Argon::HookVTables();
             // Its respawn waves (12.40+'s AFortAthenaMutator_RespawnWave, stripped): a team's dead come back together.
             AFortAthenaMutator_RespawnWave::HookVTables();
             AFortGameModeZone::HookCreateAIDirector();
@@ -675,6 +685,7 @@ static void InstallHooks()
         FSlowHeartBeatScope SuspendHeartBeat;
         // A build that isn't held at UEngine::Start loads its first map before the detector starts (FEngineLoop::Init).
         UEngine::SuspendHeartBeatDuringLoadMap();
+        CrashLog::LogEngineHangs();
         FCommandLine::CheckServerSwitches();
         // Battle Royale servers register with the matchmaking service after "Dedicated Server Ready!" (Core-Docs
         // Athena-Boot-1.7.2.md §1 B7).
@@ -881,6 +892,8 @@ static void InstallHooks()
             AFortAthenaMutator_CenterSafezonesOnPOIs::HookVTables();
             // 12.20+ Spy Games' Knockout: the bracket's rounds, stripped from the mutator's OnGamePhaseChanged (Core-Backend #518).
             AFortAthenaMutator_Cobalt::HookVTables();
+            // 12.60 to 14.20's Operation: Infiltration: its rounds.
+            AFortAthenaMutator_RoundHelper::HookNatives();
             // 13.40+: Knockout: Shuffle's random loadouts.
             AFortAthenaMutator_InventoryOverride::HookNatives();
             // 9.00+ deploy-to-vehicle mutators (9.30's Storm Chasers Driftboard): the bus jump's vehicle and its seating (#728).
@@ -988,6 +1001,8 @@ static void InstallHooks()
             UFortActorOptionsComponent::HookCallSites();
             // 9.20+ Creative (#714): the devices' channels (trigger to receiver messages, stripped).
             UFortGameplayMessageDispatcherComponent::HookMessageComponents();
+            // Creative: only players with edit rights change a device's options and channels. After the two above.
+            AFortPlayerController::HookActorOptionsNatives();
             // 10.31+ Creative: the creature placer's channel as its creature is eliminated (SendTriggerMessage, stripped).
             ABuildingProp_CreaturePlacer::HookCallSites();
             AAthenaCreativeRift::HookVTables();

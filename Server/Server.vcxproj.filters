@@ -379,6 +379,21 @@
     <Filter Include="FortniteGame\Plugins\GameFeatures\LTM">
       <UniqueIdentifier>{266c6622-1e25-462f-ac9d-eefd7c454fc2}</UniqueIdentifier>
     </Filter>
+    <Filter Include="FortniteGame\Plugins\GameFeatures\LTM\Argon">
+      <UniqueIdentifier>{dfdd8906-1f85-4812-b0ae-c1a1d53d3e36}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="FortniteGame\Plugins\GameFeatures\LTM\Argon\Source">
+      <UniqueIdentifier>{6d05e62f-d86c-426f-9fb1-8d1dd96516c3}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="FortniteGame\Plugins\GameFeatures\LTM\Argon\Source\ArgonRuntime">
+      <UniqueIdentifier>{1285980b-959e-4e32-a8dd-02111125c772}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="FortniteGame\Plugins\GameFeatures\LTM\Argon\Source\ArgonRuntime\Private">
+      <UniqueIdentifier>{a8c528aa-fc7f-463f-aee1-4785cedd504c}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="FortniteGame\Plugins\GameFeatures\LTM\Argon\Source\ArgonRuntime\Public">
+      <UniqueIdentifier>{8db15c91-35dc-4151-b89f-95e14a36e215}</UniqueIdentifier>
+    </Filter>
     <Filter Include="FortniteGame\Plugins\GameFeatures\LTM\HighTower_Cobalt">
       <UniqueIdentifier>{078c62e5-bc2c-4950-884f-fc44165a105a}</UniqueIdentifier>
     </Filter>
@@ -393,6 +408,21 @@
     </Filter>
     <Filter Include="FortniteGame\Plugins\GameFeatures\LTM\HighTower_Cobalt\Source\HighTowerCobaltRuntime\Public">
       <UniqueIdentifier>{4500926f-d846-4792-8f7c-737acf9e12b3}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="FortniteGame\Plugins\GameFeatures\LTM\Hydrogen">
+      <UniqueIdentifier>{b7ca35a4-8e79-4f0d-ab33-6b4d3f7f23d8}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="FortniteGame\Plugins\GameFeatures\LTM\Hydrogen\Source">
+      <UniqueIdentifier>{03dbda2c-382d-410e-9697-6ef21cc1ac02}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="FortniteGame\Plugins\GameFeatures\LTM\Hydrogen\Source\HydrogenRuntime">
+      <UniqueIdentifier>{de02e885-eed6-4fb2-8769-a754569e857f}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="FortniteGame\Plugins\GameFeatures\LTM\Hydrogen\Source\HydrogenRuntime\Private">
+      <UniqueIdentifier>{c7829f82-3800-4114-a633-75e0d5e504fa}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="FortniteGame\Plugins\GameFeatures\LTM\Hydrogen\Source\HydrogenRuntime\Public">
+      <UniqueIdentifier>{deab7862-e1a2-46ba-99d5-1ba090c914c5}</UniqueIdentifier>
     </Filter>
     <Filter Include="FortniteGame\Plugins\GameFeatures\LTM\Nitrogen">
       <UniqueIdentifier>{207cda37-36fb-4c86-a06b-118e30e90fb5}</UniqueIdentifier>
@@ -1738,6 +1768,9 @@
     <ClInclude Include="..\FortniteGame\Source\FortniteGame\Public\Abilities\FortPlayerAttrSet.h">
       <Filter>FortniteGame\Source\FortniteGame\Public\Abilities</Filter>
     </ClInclude>
+    <ClInclude Include="..\FortniteGame\Source\FortniteGame\Public\Abilities\FortVehicleMovementSet.h">
+      <Filter>FortniteGame\Source\FortniteGame\Public\Abilities</Filter>
+    </ClInclude>
     <ClInclude Include="..\FortniteGame\Source\FortniteGame\Public\Animation\FortAnimNotify_TriggerGameplayAbility.h">
       <Filter>FortniteGame\Source\FortniteGame\Public\Animation</Filter>
     </ClInclude>
@@ -1762,11 +1795,32 @@
     <ClInclude Include="..\FortniteGame\Plugins\GameFeatures\EventMode\Source\EventModeRuntime\Public\FortGameFrameworkComponent_EventMode.h">
       <Filter>FortniteGame\Plugins\GameFeatures\EventMode\Source\EventModeRuntime\Public</Filter>
     </ClInclude>
+    <ClInclude Include="..\FortniteGame\Plugins\GameFeatures\LTM\Argon\Source\ArgonRuntime\Public\ArgonPlayerComponent.h">
+      <Filter>FortniteGame\Plugins\GameFeatures\LTM\Argon\Source\ArgonRuntime\Public</Filter>
+    </ClInclude>
+    <ClInclude Include="..\FortniteGame\Plugins\GameFeatures\LTM\Argon\Source\ArgonRuntime\Public\ArgonStartingPlatform.h">
+      <Filter>FortniteGame\Plugins\GameFeatures\LTM\Argon\Source\ArgonRuntime\Public</Filter>
+    </ClInclude>
+    <ClInclude Include="..\FortniteGame\Plugins\GameFeatures\LTM\Argon\Source\ArgonRuntime\Public\ArgonTraversePoint.h">
+      <Filter>FortniteGame\Plugins\GameFeatures\LTM\Argon\Source\ArgonRuntime\Public</Filter>
+    </ClInclude>
+    <ClInclude Include="..\FortniteGame\Plugins\GameFeatures\LTM\Argon\Source\ArgonRuntime\Public\ArgonVehicleSpawner.h">
+      <Filter>FortniteGame\Plugins\GameFeatures\LTM\Argon\Source\ArgonRuntime\Public</Filter>
+    </ClInclude>
+    <ClInclude Include="..\FortniteGame\Plugins\GameFeatures\LTM\Argon\Source\ArgonRuntime\Public\FortAthenaMutator_Argon.h">
+      <Filter>FortniteGame\Plugins\GameFeatures\LTM\Argon\Source\ArgonRuntime\Public</Filter>
+    </ClInclude>
     <ClInclude Include="..\FortniteGame\Plugins\GameFeatures\LTM\HighTower_Cobalt\Source\HighTowerCobaltRuntime\Public\FortAthenaMutator_CobaltHighTower.h">
       <Filter>FortniteGame\Plugins\GameFeatures\LTM\HighTower_Cobalt\Source\HighTowerCobaltRuntime\Public</Filter>
     </ClInclude>
     <ClInclude Include="..\FortniteGame\Plugins\GameFeatures\LTM\HighTower_Cobalt\Source\HighTowerCobaltRuntime\Public\FortAthenaMutator_InventoryOverride_CobaltHighTower.h">
       <Filter>FortniteGame\Plugins\GameFeatures\LTM\HighTower_Cobalt\Source\HighTowerCobaltRuntime\Public</Filter>
+    </ClInclude>
+    <ClInclude Include="..\FortniteGame\Plugins\GameFeatures\LTM\Hydrogen\Source\HydrogenRuntime\Public\FortAthenaMutator_Hydrogen.h">
+      <Filter>FortniteGame\Plugins\GameFeatures\LTM\Hydrogen\Source\HydrogenRuntime\Public</Filter>
+    </ClInclude>
+    <ClInclude Include="..\FortniteGame\Plugins\GameFeatures\LTM\Hydrogen\Source\HydrogenRuntime\Public\HydrogenObjectiveActor.h">
+      <Filter>FortniteGame\Plugins\GameFeatures\LTM\Hydrogen\Source\HydrogenRuntime\Public</Filter>
     </ClInclude>
     <ClInclude Include="..\FortniteGame\Plugins\GameFeatures\LTM\Nitrogen\Source\NitrogenRuntime\Public\FortAthenaMutator_Nitrogen.h">
       <Filter>FortniteGame\Plugins\GameFeatures\LTM\Nitrogen\Source\NitrogenRuntime\Public</Filter>
@@ -1865,6 +1919,9 @@
       <Filter>FortniteGame\Source\FortniteGame\Public\Athena</Filter>
     </ClInclude>
     <ClInclude Include="..\FortniteGame\Source\FortniteGame\Public\Athena\FortAthenaFerretVehicle.h">
+      <Filter>FortniteGame\Source\FortniteGame\Public\Athena</Filter>
+    </ClInclude>
+    <ClInclude Include="..\FortniteGame\Source\FortniteGame\Public\Athena\FortHoagieVehicle.h">
       <Filter>FortniteGame\Source\FortniteGame\Public\Athena</Filter>
     </ClInclude>
     <ClInclude Include="..\FortniteGame\Source\FortniteGame\Public\Athena\FortOctopusVehicle.h">
@@ -2065,6 +2122,9 @@
     <ClInclude Include="..\FortniteGame\Source\FortniteGame\Public\Athena\Tutorial\FortAthenaTutorialBase.h">
       <Filter>FortniteGame\Source\FortniteGame\Public\Athena\Tutorial</Filter>
     </ClInclude>
+    <ClInclude Include="..\FortniteGame\Source\FortniteGame\Public\Athena\Mutators\FortAthenaMutator_GameModeBase.h">
+      <Filter>FortniteGame\Source\FortniteGame\Public\Athena\Mutators</Filter>
+    </ClInclude>
     <ClInclude Include="..\FortniteGame\Source\FortniteGame\Public\Athena\Mutators\FortAthenaMutator_GG.h">
       <Filter>FortniteGame\Source\FortniteGame\Public\Athena\Mutators</Filter>
     </ClInclude>
@@ -2079,6 +2139,18 @@
     </ClInclude>
     <ClInclude Include="..\FortniteGame\Source\FortniteGame\Public\Athena\Mutators\FortAthenaMutator_ExternalEmote.h">
       <Filter>FortniteGame\Source\FortniteGame\Public\Athena\Mutators</Filter>
+    </ClInclude>
+    <ClInclude Include="..\FortniteGame\Source\FortniteGame\Public\Athena\Mutators\FortAthenaMutator_Infiltration.h">
+      <Filter>FortniteGame\Source\FortniteGame\Public\Athena\Mutators</Filter>
+    </ClInclude>
+    <ClInclude Include="..\FortniteGame\Source\FortniteGame\Public\Athena\Mutators\FortAthenaMutator_RoundHelper.h">
+      <Filter>FortniteGame\Source\FortniteGame\Public\Athena\Mutators</Filter>
+    </ClInclude>
+    <ClInclude Include="..\FortniteGame\Source\FortniteGame\Public\FortPlayerStart.h">
+      <Filter>FortniteGame\Source\FortniteGame\Public</Filter>
+    </ClInclude>
+    <ClInclude Include="..\FortniteGame\Source\FortniteGame\Public\FortPOICameraActor.h">
+      <Filter>FortniteGame\Source\FortniteGame\Public</Filter>
     </ClInclude>
     <ClInclude Include="..\FortniteGame\Source\FortniteGame\Public\Athena\Mutators\FortAthenaMutator_Titanium.h">
       <Filter>FortniteGame\Source\FortniteGame\Public\Athena\Mutators</Filter>
@@ -2120,6 +2192,9 @@
       <Filter>FortniteGame\Source\FortniteGame\Public\Athena</Filter>
     </ClInclude>
     <ClInclude Include="..\FortniteGame\Source\FortniteGame\Public\Athena\Mutators\FortAthenaMutator_Uranium.h">
+      <Filter>FortniteGame\Source\FortniteGame\Public\Athena\Mutators</Filter>
+    </ClInclude>
+    <ClInclude Include="..\FortniteGame\Source\FortniteGame\Public\Athena\Mutators\FortAthenaMutator_RespawnAndSpectateSelect.h">
       <Filter>FortniteGame\Source\FortniteGame\Public\Athena\Mutators</Filter>
     </ClInclude>
     <ClInclude Include="..\FortniteGame\Source\FortniteGame\Public\Athena\Mutators\FortAthenaMutator_RespawnWave.h">
@@ -2497,6 +2572,9 @@
     <ClInclude Include="..\FortniteGame\Source\FortniteGame\Public\Player\FortControllerComponent_Interaction.h">
       <Filter>FortniteGame\Source\FortniteGame\Public\Player</Filter>
     </ClInclude>
+    <ClInclude Include="..\FortniteGame\Source\FortniteGame\Public\Player\RespawnAndSpectatePlayerComponent.h">
+      <Filter>FortniteGame\Source\FortniteGame\Public\Player</Filter>
+    </ClInclude>
     <ClInclude Include="..\FortniteGame\Source\FortniteGame\Public\Player\FortControllerComponent_ExternalEmote.h">
       <Filter>FortniteGame\Source\FortniteGame\Public\Player</Filter>
     </ClInclude>
@@ -2563,6 +2641,9 @@
     <ClInclude Include="..\FortniteGame\Source\FortniteGame\Public\UI\FortPartyContext.h">
       <Filter>FortniteGame\Source\FortniteGame\Public\UI</Filter>
     </ClInclude>
+    <ClInclude Include="..\FortniteGame\Source\FortniteGame\Public\UI\FortUIInfoComponent.h">
+      <Filter>FortniteGame\Source\FortniteGame\Public\UI</Filter>
+    </ClInclude>
     <ClInclude Include="..\FortniteGame\Source\FortniteGame\Public\UI\FortUITeamInfo.h">
       <Filter>FortniteGame\Source\FortniteGame\Public\UI</Filter>
     </ClInclude>
@@ -2570,6 +2651,9 @@
       <Filter>FortniteGame\Source\FortniteGame\Public\UI\FrontEnd</Filter>
     </ClInclude>
     <ClInclude Include="..\FortniteGame\Source\FortniteGame\Public\Weapons\FortWeapon.h">
+      <Filter>FortniteGame\Source\FortniteGame\Public\Weapons</Filter>
+    </ClInclude>
+    <ClInclude Include="..\FortniteGame\Source\FortniteGame\Public\Weapons\FortGameplayEffectDeliveryActor.h">
       <Filter>FortniteGame\Source\FortniteGame\Public\Weapons</Filter>
     </ClInclude>
     <ClInclude Include="..\FortniteGame\Source\FortniteGame\Public\Weapons\FortProjectileAthena.h">
@@ -3116,6 +3200,9 @@
     <ClCompile Include="..\FortniteGame\Source\FortniteGame\Private\Abilities\FortGameplayAbility_SpyTech_GrantItemMulti.cpp">
       <Filter>FortniteGame\Source\FortniteGame\Private\Abilities</Filter>
     </ClCompile>
+    <ClCompile Include="..\FortniteGame\Source\FortniteGame\Private\Abilities\FortVehicleMovementSet.cpp">
+      <Filter>FortniteGame\Source\FortniteGame\Private\Abilities</Filter>
+    </ClCompile>
     <ClCompile Include="..\FortniteGame\Source\FortniteGame\Private\Abilities\FortGameplayAbility_RangedWeapon.cpp">
       <Filter>FortniteGame\Source\FortniteGame\Private\Abilities</Filter>
     </ClCompile>
@@ -3123,6 +3210,9 @@
       <Filter>FortniteGame\Source\FortniteGame\Private\Athena</Filter>
     </ClCompile>
     <ClCompile Include="..\FortniteGame\Source\FortniteGame\Private\Athena\AthenaBarrierObjective.cpp">
+      <Filter>FortniteGame\Source\FortniteGame\Private\Athena</Filter>
+    </ClCompile>
+    <ClCompile Include="..\FortniteGame\Source\FortniteGame\Private\Athena\AthenaLTMTraversePoint.cpp">
       <Filter>FortniteGame\Source\FortniteGame\Private\Athena</Filter>
     </ClCompile>
     <ClCompile Include="..\FortniteGame\Source\FortniteGame\Private\Athena\CoreGalileoMeshRoot.cpp">
@@ -3137,11 +3227,32 @@
     <ClCompile Include="..\FortniteGame\Plugins\GameFeatures\EventMode\Source\EventModeRuntime\Private\FortGameFrameworkComponent_EventMode.cpp">
       <Filter>FortniteGame\Plugins\GameFeatures\EventMode\Source\EventModeRuntime\Private</Filter>
     </ClCompile>
+    <ClCompile Include="..\FortniteGame\Plugins\GameFeatures\LTM\Argon\Source\ArgonRuntime\Private\ArgonPlayerComponent.cpp">
+      <Filter>FortniteGame\Plugins\GameFeatures\LTM\Argon\Source\ArgonRuntime\Private</Filter>
+    </ClCompile>
+    <ClCompile Include="..\FortniteGame\Plugins\GameFeatures\LTM\Argon\Source\ArgonRuntime\Private\ArgonStartingPlatform.cpp">
+      <Filter>FortniteGame\Plugins\GameFeatures\LTM\Argon\Source\ArgonRuntime\Private</Filter>
+    </ClCompile>
+    <ClCompile Include="..\FortniteGame\Plugins\GameFeatures\LTM\Argon\Source\ArgonRuntime\Private\ArgonTraversePoint.cpp">
+      <Filter>FortniteGame\Plugins\GameFeatures\LTM\Argon\Source\ArgonRuntime\Private</Filter>
+    </ClCompile>
+    <ClCompile Include="..\FortniteGame\Plugins\GameFeatures\LTM\Argon\Source\ArgonRuntime\Private\ArgonVehicleSpawner.cpp">
+      <Filter>FortniteGame\Plugins\GameFeatures\LTM\Argon\Source\ArgonRuntime\Private</Filter>
+    </ClCompile>
+    <ClCompile Include="..\FortniteGame\Plugins\GameFeatures\LTM\Argon\Source\ArgonRuntime\Private\FortAthenaMutator_Argon.cpp">
+      <Filter>FortniteGame\Plugins\GameFeatures\LTM\Argon\Source\ArgonRuntime\Private</Filter>
+    </ClCompile>
     <ClCompile Include="..\FortniteGame\Plugins\GameFeatures\LTM\HighTower_Cobalt\Source\HighTowerCobaltRuntime\Private\FortAthenaMutator_CobaltHighTower.cpp">
       <Filter>FortniteGame\Plugins\GameFeatures\LTM\HighTower_Cobalt\Source\HighTowerCobaltRuntime\Private</Filter>
     </ClCompile>
     <ClCompile Include="..\FortniteGame\Plugins\GameFeatures\LTM\HighTower_Cobalt\Source\HighTowerCobaltRuntime\Private\FortAthenaMutator_InventoryOverride_CobaltHighTower.cpp">
       <Filter>FortniteGame\Plugins\GameFeatures\LTM\HighTower_Cobalt\Source\HighTowerCobaltRuntime\Private</Filter>
+    </ClCompile>
+    <ClCompile Include="..\FortniteGame\Plugins\GameFeatures\LTM\Hydrogen\Source\HydrogenRuntime\Private\FortAthenaMutator_Hydrogen.cpp">
+      <Filter>FortniteGame\Plugins\GameFeatures\LTM\Hydrogen\Source\HydrogenRuntime\Private</Filter>
+    </ClCompile>
+    <ClCompile Include="..\FortniteGame\Plugins\GameFeatures\LTM\Hydrogen\Source\HydrogenRuntime\Private\HydrogenObjectiveActor.cpp">
+      <Filter>FortniteGame\Plugins\GameFeatures\LTM\Hydrogen\Source\HydrogenRuntime\Private</Filter>
     </ClCompile>
     <ClCompile Include="..\FortniteGame\Plugins\GameFeatures\LTM\Nitrogen\Source\NitrogenRuntime\Private\FortAthenaMutator_Nitrogen.cpp">
       <Filter>FortniteGame\Plugins\GameFeatures\LTM\Nitrogen\Source\NitrogenRuntime\Private</Filter>
@@ -3386,6 +3497,9 @@
     <ClCompile Include="..\FortniteGame\Source\FortniteGame\Private\Athena\Tutorial\FortAthenaTutorialBase.cpp">
       <Filter>FortniteGame\Source\FortniteGame\Private\Athena\Tutorial</Filter>
     </ClCompile>
+    <ClCompile Include="..\FortniteGame\Source\FortniteGame\Private\Athena\Mutators\FortAthenaMutator_GameModeBase.cpp">
+      <Filter>FortniteGame\Source\FortniteGame\Private\Athena\Mutators</Filter>
+    </ClCompile>
     <ClCompile Include="..\FortniteGame\Source\FortniteGame\Private\Athena\Mutators\FortAthenaMutator_GG.cpp">
       <Filter>FortniteGame\Source\FortniteGame\Private\Athena\Mutators</Filter>
     </ClCompile>
@@ -3399,6 +3513,12 @@
       <Filter>FortniteGame\Source\FortniteGame\Private\Athena\Mutators</Filter>
     </ClCompile>
     <ClCompile Include="..\FortniteGame\Source\FortniteGame\Private\Athena\Mutators\FortAthenaMutator_ExternalEmote.cpp">
+      <Filter>FortniteGame\Source\FortniteGame\Private\Athena\Mutators</Filter>
+    </ClCompile>
+    <ClCompile Include="..\FortniteGame\Source\FortniteGame\Private\Athena\Mutators\FortAthenaMutator_Infiltration.cpp">
+      <Filter>FortniteGame\Source\FortniteGame\Private\Athena\Mutators</Filter>
+    </ClCompile>
+    <ClCompile Include="..\FortniteGame\Source\FortniteGame\Private\Athena\Mutators\FortAthenaMutator_RoundHelper.cpp">
       <Filter>FortniteGame\Source\FortniteGame\Private\Athena\Mutators</Filter>
     </ClCompile>
     <ClCompile Include="..\FortniteGame\Source\FortniteGame\Private\Athena\Mutators\FortAthenaMutator_Titanium.cpp">
@@ -3435,6 +3555,9 @@
       <Filter>FortniteGame\Source\FortniteGame\Private\Athena</Filter>
     </ClCompile>
     <ClCompile Include="..\FortniteGame\Source\FortniteGame\Private\Athena\Mutators\FortAthenaMutator_Uranium.cpp">
+      <Filter>FortniteGame\Source\FortniteGame\Private\Athena\Mutators</Filter>
+    </ClCompile>
+    <ClCompile Include="..\FortniteGame\Source\FortniteGame\Private\Athena\Mutators\FortAthenaMutator_RespawnAndSpectateSelect.cpp">
       <Filter>FortniteGame\Source\FortniteGame\Private\Athena\Mutators</Filter>
     </ClCompile>
     <ClCompile Include="..\FortniteGame\Source\FortniteGame\Private\Athena\Mutators\FortAthenaMutator_RespawnWave.cpp">
@@ -3798,6 +3921,9 @@
       <Filter>FortniteGame\Source\FortniteGame\Private\Player</Filter>
     </ClCompile>
     <ClCompile Include="..\FortniteGame\Source\FortniteGame\Private\Player\FortPlayerControllerZone.cpp">
+      <Filter>FortniteGame\Source\FortniteGame\Private\Player</Filter>
+    </ClCompile>
+    <ClCompile Include="..\FortniteGame\Source\FortniteGame\Private\Player\RespawnAndSpectatePlayerComponent.cpp">
       <Filter>FortniteGame\Source\FortniteGame\Private\Player</Filter>
     </ClCompile>
     <ClCompile Include="..\FortniteGame\Source\FortniteGame\Private\Player\FortPlayerState.cpp">

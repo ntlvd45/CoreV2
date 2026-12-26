@@ -363,6 +363,11 @@ public:
     // The player's pick among a mutator's offered items (12.21 Spy Games' perk panel, UInfiltrationPerkSelectionPanel::
     // OnSelectionMade). 12.21 (CL-12353830): exec 0xFFFF800960015BB0, _Implementation slot 0x493 the shared empty function.
     DefineUFunction(ServerSelectMutatorItem)
+    // A mutator's own event to its client side (AFortGameplayMutator::OnMutatorClientEvent).
+    DefineUFunction(ClientMutatorEvent)
+    // AFortPlayerControllerZone's, whole in 14.20 (0x2B3C030): views an actor or a pawn CanSpectateActor lets through,
+    // spectating from then on where bAllowStateChange.
+    DefineUFunction(ServerSpectateActor)
     void ServerSelectMutatorItem_Implementation(AFortAthenaMutator* Mutator, int32_t ItemIndex, int32_t PayloadData);
 
     // Creative (from 7.00; FortPlayerControllerAthenaCreative.cpp). The player's islands, replicated from their creative
@@ -435,6 +440,8 @@ public:
     // game's start is AFortMinigame::DelayedTeleportPlayer's.
     DefineUProperty(bool, bNextRespawnInAir)
     static bool HasNextRespawnInAir() { return Member_bNextRespawnInAir.IsAvailable(); }
+    DefineUProperty(FText, ClientRespawnText)
+    static bool HasClientRespawnText() { return Member_ClientRespawnText.IsAvailable(); }
     DefineUProperty(FText, ClientIslandTravelText)
     DefineUProperty(FText, ClientTravelToCreativeHubText)
     DefineUFunction(ClientStartRespawnPreparation)
@@ -442,6 +449,10 @@ public:
     // sides, then ServerRestartPlayer, the skydive, and DeathInfo cleared.
     DefineUFunction(RespawnPlayerAfterDeath)
     DefineUFunction(ServerSetRespawnData)
+    // Core's: another place for a player who waits to respawn, as the build does it for the waiting players when the safe
+    // zone changes (14.10 0x1FC5F70: SetRespawnData 0x20B4800, then the client's notice 0x2040FB0). False for a player who
+    // isn't waiting, or who is about to come back.
+    bool UpdateRespawnPlace(const FVector& Location, const FRotator& Rotation);
     static bool HasDelayedTeleport();
     bool IsDelayedTeleporting() const { return Member_bDelayedTeleporting.IsAvailable() && static_cast<bool>(bDelayedTeleporting); }
     // The HUD's texts (from 7.10), null where the build has none.
@@ -514,6 +525,9 @@ public:
     // Modulator's GE_Toy_SpeedAdjust comes off the player state's ability system, and a flying player stops flying through
     // the game's own ServerCreativeStopFly and ClientCreativeStopFly (#512). Nothing where the build has neither.
     void ResetCreativeMovementState();
+    // Core's too, from the same two places: the Mutator Zone's effects, which stay on the player state's ability system when
+    // the zone's own exit check refuses the player.
+    void RemoveMutatorZoneEffects();
     // AFortPlayerControllerGameplay's (7.30+) check while flying, which StartFly binds into VerifyAllowedToFlyTimerHandle
     // (FortPlayerControllerAthenaCreative.cpp). Restored where StartFly's bind takes the stripped method (#889).
     DefineUFunction(OnVerifyAllowedToFly)
@@ -559,6 +573,11 @@ public:
     UCreativeUserContentManager* GetCreativeUserContentManager() const;
     // IsCreativeModeEnabled: the player may edit the island they are on.
     bool IsCreativeModeEnabledOnServer();
+
+    // Whether the player may create where they are (14.20 0x206E8D0): no island, Battle Lab, an island without a level
+    // save, or their edit permission. True on a build without the UFunction.
+    DefineUFunction(CanPlayerCreateInCurrentVolume)
+    bool CanPlayerCreateInCurrentVolume();
     void GrantCreativePhoneItemDefLoadedCallback();
     DECLARE_FUNCTION(execGrantCreativePhoneItemDefLoadedCallback);
     // Core's handler of OnCreativeModeEnabledChangedDelegate (bound at each Possess): the phone's load as the creative

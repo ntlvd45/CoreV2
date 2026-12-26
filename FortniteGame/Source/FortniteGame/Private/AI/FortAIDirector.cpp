@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "AI/FortAIDirector.h"
 #include "AI/FortAIEncounterInfo.h"
+#include "Athena/FortGameModeAthena.h"
 #include "Containers/Map.h"
 #include "Engine/World.h"
 #include "EnvironmentQuery/EnvQuery.h"
@@ -1052,12 +1053,33 @@ void AFortAIDirector::ApplyAIDirectorFortniteDefaults()
     FEncounterEnvironmentQueryInfo& MinDistanceQuery = *reinterpret_cast<FEncounterEnvironmentQueryInfo*>(PlacementQueries + QueryInfoSize);
     MinDistanceQuery.EnvironmentQuery = LoadDefault<UEnvQuery>(L"/Game/AIDirector/EQS/EncounterMinDistanceNavGraph.EncounterMinDistanceNavGraph");
 
+    // Where a Battle Royale or Creative encounter whose options say Search (EFortEncounterSpawnLocationManagementMode) looks for
+    // its rifts, by EFortEncounterSpawnLocationPlacementMode. All of theirs are Custom, the last of the four elements, which
+    // gives Creative's creature spawners their own rift. Without it the encounter took BaseGateEncounter's queries, which found
+    // no place (14.20: "No EQS query set from difficulty options!", "Encounter fallback EQS Query failed!"). Save the World's
+    // director (12.61's AIDirector_Fortnite) also has elements 0 and 1, which only its Starlight camps use: not set here.
+    AFortGameModeAthena* const Athena = bApply1261 && GetWorld() ? Cast<AFortGameModeAthena>(reinterpret_cast<UObject*>(GetWorld()->GetAuthGameMode())) : nullptr;
+    static constexpr int32_t CustomPlacement = 3;
+    UProperty* const SearchQueries = Athena ? StaticClass()->FindPropertyByName(FName(L"SpawnLocationActorSearchQueries", FNAME_Find)) : nullptr;
+    if (SearchQueries && SearchQueries->ArrayDim > CustomPlacement)
+    {
+        uint8_t* const Element = SearchQueries->ContainerPtrToValuePtr<uint8_t>(this) + CustomPlacement * QueryInfoSize;
+        reinterpret_cast<FEncounterEnvironmentQueryInfo*>(Element)->EnvironmentQuery = LoadDefault<UEnvQuery>(L"/Game/Athena/Deimos/AIDirector/EQS/Deimos_EQS_RiftSpawner_Search.Deimos_EQS_RiftSpawner_Search");
+    }
+
     DataTrackingSettings = LoadDefault<UObject>(L"/Game/AIDirector/AIDirectorFactors/DataTracking_Default.DataTracking_Default");
     FFortEncounterPawnNumberCaps& PawnCaps = DefaultEncounterPawnCaps;
     PawnCaps.bApplyPawnNumberCaps = false;
     EncounterPawnSpawnInterval = 1.0f;
     DummyDebugEncounter = LoadDefault<UClass>(L"/Game/AIDirector/Encounters/DummyDebugEncounter.DummyDebugEncounter_C");
     BaseEncounterClass = LoadDefault<UClass>(L"/Game/AIDirector/Encounters/BaseGateEncounter.BaseGateEncounter_C");
+    // Battle Royale's director (its Deimos_AIDirector, a server asset) starts its encounters as this class. BaseGateEncounter
+    // keeps UFortAIEncounterInfo's bNukeWavesAtEncounterDeactivation, true (14.20 0x1CD2D30): Creative's creatures were killed
+    // each time the mission switched their encounter off (0x1CF2300), as no player stood in their rift's sphere.
+    if (UClass* const DeimosEncounter = Athena ? LoadDefault<UClass>(L"/Game/Athena/Deimos/AIDirector/Encounters/Deimos_BaseEncounterSettings.Deimos_BaseEncounterSettings_C") : nullptr)
+    {
+        BaseEncounterClass = DeimosEncounter;
+    }
     MaxActiveAlive = 60;
     NumWorldSubdivides = 7;
     MinAISpawnDistanceFromPlayers = 4000.0f;

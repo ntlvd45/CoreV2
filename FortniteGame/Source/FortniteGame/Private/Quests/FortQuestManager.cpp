@@ -1279,6 +1279,36 @@ static bool AsksForBuildingType(const FFortQuestObjectiveStat& Stat)
     return Asked.HasTag(BuildingType);
 }
 
+TArray<TPair<FName, FGameplayTag>> UFortQuestManager::GetObjectivePlaces(UObject* QuestDefinition)
+{
+    TArray<TPair<FName, FGameplayTag>> Places;
+    UFortQuestItemDefinitionObjectives* const Definition = Cast<UFortQuestItemDefinitionObjectives>(QuestDefinition);
+    if (!Definition || !FFortMcpQuestObjectiveInfo::HasInlineObjectiveStats() || !FFortQuestObjectiveStat::HasTagConditions())
+    {
+        return Places;
+    }
+    TStructArray<FFortMcpQuestObjectiveInfo>& Objectives = Definition->Objectives;
+    for (int32_t ObjectiveIndex = 0; ObjectiveIndex < Objectives.Num(); ++ObjectiveIndex)
+    {
+        TStructArray<FFortQuestObjectiveStat>& Stats = Objectives[ObjectiveIndex].InlineObjectiveStats;
+        for (int32_t StatIndex = 0; StatIndex < Stats.Num(); ++StatIndex)
+        {
+            TStructArray<FInlineObjectiveStatTagCheckEntry>& Conditions = Stats[StatIndex].TagConditions;
+            for (int32_t Index = 0; Index < Conditions.Num(); ++Index)
+            {
+                FInlineObjectiveStatTagCheckEntry& Entry = Conditions[Index];
+                const FGameplayTag Tag = Entry.Tag;
+                // Type 1: the event's source tags, which have the player's places.
+                if (static_cast<uint8_t>(Entry.Type) == 1 && static_cast<bool>(Entry.Require) && Tag.TagName.ToString().StartsWith(L"Athena.Location.", ESearchCase::IgnoreCase))
+                {
+                    Places.Add(TPair<FName, FGameplayTag>(Objectives[ObjectiveIndex].BackendName, Tag));
+                }
+            }
+        }
+    }
+    return Places;
+}
+
 // The first of the objective's inline stats that takes the event, if the build has them. Its condition is the caller's
 // to evaluate, as the row's is.
 static const FFortQuestObjectiveStat* MatchingInlineStat(FFortMcpQuestObjectiveInfo& Objective, uint8_t Type, UObject* TargetObject, const FGameplayTagContainer& TargetTags,
@@ -1377,6 +1407,8 @@ namespace
         FDateTime Sent;
         // The player's in Battle Royale, else empty.
         FString AccountId;
+        // AFortGameModeAthena::MatchSourceJson as it was sent: it can go again once the next match has begun.
+        FString MatchSource;
         // Sent again on its own from now on (KeepSaveRequest): the game's answer no longer matters.
         bool bKept = false;
     };
@@ -1409,7 +1441,7 @@ static bool KeepSaveRequest(const FSaveRequest& Request)
     }
     return AFortGameModeAthena::KeepPlayerProgress(TEXT("A player's challenge progress"),
         FString::Printf(TEXT("/fortnite/api/game/v2/profile/%s/dedicated_server/UpdateQuests?profileId=athena&rvn=-1"), *Request.AccountId),
-        FString::Printf(TEXT("{\"build\":%u,\"advance\":[%s]}"), Packed::Changelist(), *Advance), Request.Sent);
+        FString::Printf(TEXT("{\"build\":%u,\"advance\":[%s]%s}"), Packed::Changelist(), *Advance, *Request.MatchSource), Request.Sent);
 }
 
 // The quest managers that are gone with their players: nothing hears the answer to what they sent last. The backend tells
@@ -1899,7 +1931,7 @@ static void SaveStatEvents(UFortQuestManager* QuestManager)
     FSaveRequests* Saves = bAnswered ? SaveRequestsOf(QuestManager, true) : nullptr;
     if (Saves)
     {
-        FSaveRequest& Save = Saves->Requests[Saves->Requests.Add(FSaveRequest{ MoveTemp(Request), FDateTime::UtcNow(), AthenaAccountIdOf(QuestManager) })];
+        FSaveRequest& Save = Saves->Requests[Saves->Requests.Add(FSaveRequest{ MoveTemp(Request), FDateTime::UtcNow(), AthenaAccountIdOf(QuestManager), AFortGameModeAthena::MatchSourceJson() })];
         AFortGameModeAthena* const GameMode = Save.AccountId.IsEmpty() ? nullptr : AFortGameModeAthena::GetCurrent(QuestManager);
         if (UWorld* const World = GameMode ? GameMode->GetWorld() : nullptr)
         {

@@ -403,6 +403,7 @@ namespace Natives
     // MaxNumberOfBotsToSpawnAroundPlayer) restart a share of PlayerBotsRestartLeft (+0x50) around that player. What is
     // left after 10 s restarts at the mutator's own places (0x13CEE20). Nothing in 11.00 or 11.01 fills
     // PlayerBotsRestartLeft.
+    // On 14.30 PlayerBots counts from the manager's CachedAIPopulationTracker (UFortServerBotManagerAthena::GetPlayerBots).
     inline ptrdiff_t UFortServerBotManagerAthena_PlayerBotsOffset = -1;
     inline ptrdiff_t UFortServerBotManagerAthena_PlayerBotsRestartLeftOffset = -1;
     // The third UFortGameDeathPenalty call (the penalty, PlayerBotPawn) of the bot's restart both use (0x10A7200, call
@@ -455,6 +456,11 @@ namespace Natives
     inline void (*UAthenaAIServiceLoot_RegisterPickupLoot)(UObject* Service, AActor* Pickup) = nullptr;
     inline void (*UAthenaAIServiceLoot_RegisterChestLoot)(UObject* Service, AActor* Container, uint8_t State) = nullptr;
     inline void (*UAthenaAIServiceLoot_RegisterSupplyDrop)(UObject* Service, AActor* SupplyDrop) = nullptr;
+    // 13.40+: UAthenaAIServiceManager makes its AIServices from a UAthenaAISettings' classes (14.20 CL-14384759 0x1F52170), then
+    // starts them (0x1F5B390: each one's own start looks for what is in the world already). Its handler of the loaded playlist
+    // (0x1F61130) calls both with the game mode's AISettings. Finder::ResolveAthenaAIServiceManagerLive.
+    inline void (*UAthenaAIServiceManager_CreateServices)(UObject* Manager, const TArray<UClass*>* Classes) = nullptr;
+    inline void (*UAthenaAIServiceManager_InitializeServices)(UObject* Manager) = nullptr;
     // 11.00: UFortAthenaBTService_PickUpLoot::OnBecomeRelevant's lea of the observer it binds to
     // AIEvaluator_Loot_InteractionExecutionStatus (CL-9562734 0x126C4D5, CL-9603448 0x126CB95): the shared
     // `mov al, 1; ret`. Finder::ResolvePhoebeLootLive.
@@ -1067,6 +1073,8 @@ namespace Natives
     inline ptrdiff_t FRecastNavMeshGenerator_DestNavMesh = -1;
     inline ptrdiff_t FRecastNavMeshGenerator_ActiveTiles = -1;
     inline ptrdiff_t FRecastNavMeshGenerator_NumActiveTiles = -1;
+    // The size of a PendingDirtyTiles element; -1 where it isn't read.
+    inline int32_t FRecastNavMeshGenerator_PendingTileSize = -1;
     // The three above and these two also from Finder::ResolveRecastNavMeshTilesLive: ANavigationData's generator, and
     // dtMeshTile::next (13.00's struct is 8 bytes shorter: +96).
     inline ptrdiff_t ANavigationData_NavDataGenerator = -1;
@@ -1558,6 +1566,10 @@ namespace Natives
     // the winner alone, they were whatever r8, r9 and the stack held, and the RPC's FinisherPawn faulted (AV reading 0xD).
     // Earlier builds ignore them.
     inline void (*AFortGameModeAthena_StartEndGamePhase)(AFortGameModeAthena* This, AFortPlayerControllerAthena* Winner, APawn* FinisherPawn, const UFortWeaponItemDefinition* FinishingWeapon, uint8_t DeathCause) = nullptr;
+    // AFortGameModeAthena::StartEndGamePhaseTeam (read alike on 12.50 to 14.20; 14.20 0x201E6C0): gives a team its place, and each of
+    // its players still here the place, their time alive and the won or lost notice. It doesn't end the match: the build's
+    // modes call it for each winner, then for the teams left (GrantLossToAllRemainingTeams). Always returns true.
+    inline bool (*AFortGameModeAthena_StartEndGamePhaseTeam)(AFortGameModeAthena* This, int32_t TeamNum, APlayerState* WinningPS, int32_t Placement, APawn* FinisherPawn, const UFortWeaponItemDefinition* FinishingWeapon, uint8_t DeathCause) = nullptr;
     // AFortGameModeAthena::StartAircraftPhase (3.0 0x9C4A60): Finder::AircraftPhasePlayerCleanupCall's function. Only
     // the bots-only test match (-CoreBotMatch) calls it, the warmup's countdown having nobody to start the bus for.
     // 7.20's (CL-4727874, 0xD1BEC0) takes a bool: set, the phase starts without spawning the aircraft (its warmup-skip
@@ -1620,6 +1632,11 @@ namespace Natives
     // (8.30 CL-5793395 0x54B2FD8, broadcast at 0x30ECE5; 8.40 CL-6005771 0x54F6058 at 0x311630):
     // Finder::ResolveEngineLoopInitComplete.
     inline void* FCoreDelegates_OnFEngineLoopInitComplete = nullptr;
+    // FCoreDelegates::ConfigReadyForUse, the static FSimpleMulticastDelegate FConfigCacheIni::InitializeConfigSystem broadcasts
+    // last, and FConfigCacheIni::bIsReadyForUse, which it sets just before (14.20 CL-14354056 0x8A68940 and +0x59):
+    // Finder::ResolveConfigReadyForUse.
+    inline void* FCoreDelegates_ConfigReadyForUse = nullptr;
+    inline ptrdiff_t FConfigCacheIni_bIsReadyForUse = -1;
     // FCoreDelegates::OnExit, the static FSimpleMulticastDelegate FEngineLoop::AppPreExit broadcasts after OnPreExit
     // (12.61 CL-13498980 0x7C231F8, 13.00 CL-13649278 0x836E668): Finder::ResolveCoreDelegatesOnExit.
     inline void* FCoreDelegates_OnExit = nullptr;
@@ -1799,6 +1816,8 @@ namespace Natives
     inline ptrdiff_t FWorldContext_ThisCurrentWorld = -1;
     inline ptrdiff_t UGameInstance_WorldContext = -1;
     inline ptrdiff_t FMcpServiceConfig_ServicePermissions = -1;
+    // The size of one of them; -1 where it isn't read.
+    inline int32_t FMcpServiceConfig_ServicePermissionSize = -1;
     inline ptrdiff_t FGameServiceMcp_ServiceConfig = -1;
     inline ptrdiff_t FOnlineSubsystemMcp_McpGameService = -1;
     inline ptrdiff_t UMcpProfileGroup_McpSubsystem = -1;
@@ -1972,6 +1991,8 @@ namespace Natives
     // UWorld::AddOnActorSpawnedHandler: the world's unreflected OnActorSpawned, which UWorld::SpawnActor broadcasts last
     // (1.8.1 +0x390, 3.2, 4.4 and 5.0-5.40 +0x3E0).
     inline ptrdiff_t UWorld_OnActorSpawned = -1;
+    // AFortGameplayEffectDeliveryActor::OnExplodedDelegate (21.40's name), unreflected (4.10 +0x4F0, 5.41 and 6.00 +0x4A8, 7.40 +0x4D0, 8.51 and 9.41 +0x3F0, 10.40 +0x3C8).
+    inline ptrdiff_t AFortGameplayEffectDeliveryActor_OnExplodedDelegate = -1;
 
     // From 5.40 (The Getaway), Finder::ResolveSpecialActorReplicationLive: the game state's special actor list, which
     // every client's map and compass draw (AFortSpecialActorReplicationInfo::AddActorToReplicationList and

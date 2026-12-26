@@ -4,6 +4,7 @@
 #include "Reflection.h"
 #include "UObject/SparseDelegate.h"
 
+class AActor;
 class UMaterialInterface;
 
 class UPrimitiveComponent : public USceneComponent
@@ -17,7 +18,9 @@ public:
     DefineUFunction(SetPhysicsLinearVelocity)
     DefineUFunction(SetPhysicsAngularVelocityInRadians)
     DefineUFunction(GetCollisionEnabled)
+    DefineUFunction(GetCollisionResponseToChannel)
     DefineUFunction(GetPhysicsLinearVelocity)
+    DefineUFunction(IsOverlappingActor)
     // FComponentHitSignature: HitComponent, OtherActor, OtherComp, NormalImpulse, Hit.
     DefineDynamicMulticastDelegateUProperty(OnComponentHit)
     // FComponentBeginOverlapSignature: OverlappedComponent, OtherActor, OtherComp, OtherBodyIndex, bFromSweep, SweepResult.
@@ -30,7 +33,11 @@ public:
     void SetPhysicsAngularVelocityInRadians(const FVector& NewAngVel, bool bAddToCurrent = false, FName BoneName = FName());
     // ECollisionEnabled::Type (0 NoCollision). Callers gate on FindStaticFunction_GetCollisionEnabled.
     uint8_t GetCollisionEnabled() const;
+    // ECollisionResponse (0 ignore, 1 overlap, 2 block) to an ECollisionChannel (2 Pawn). Callers gate on
+    // FindStaticFunction_GetCollisionResponseToChannel.
+    uint8_t GetCollisionResponseToChannel(uint8_t Channel) const;
     FVector GetPhysicsLinearVelocity(FName BoneName = FName()) const;
+    bool IsOverlappingActor(const AActor* Other) const;
 };
 
 class UPhysicsAsset;

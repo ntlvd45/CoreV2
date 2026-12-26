@@ -108,6 +108,39 @@ static int32_t RestartPlayersWithoutPawn(AGameStateBase* GameState, int32_t& Out
     return Restarted;
 }
 
+// Core's best guess at Epic's stripped half: a player who died too late in the last round to come back in it plays the next
+// one. The respawn they waited for is refused once the round is over (FortGameStateAthena_IsRespawningAllowed: only in
+// RoundActive), which PlayerCanRestart asks too, so not through ServerRestartPlayer as above. The round's teleport moves
+// them to their team.
+static void RestartPlayersForNextRound(AFortAthenaMutator_Uranium* Mutator)
+{
+#if WITH_SERVER_CODE
+    AFortGameModeAthena* const GameMode = AFortGameModeAthena::GetCurrent(Mutator);
+    AGameStateBase* const GameState = Mutator->GetWorld() ? Mutator->GetWorld()->GetGameState() : nullptr;
+    if (!GameMode || !GameState || !AGameModeBase::FindStaticFunction_RestartPlayer())
+    {
+        return;
+    }
+    for (APlayerState* const PlayerState : static_cast<TArray<APlayerState*>&>(GameState->PlayerArray))
+    {
+        AFortPlayerStateAthena* const State = Cast<AFortPlayerStateAthena>(reinterpret_cast<UObject*>(PlayerState));
+        AFortPlayerControllerAthena* const Controller = State ? Cast<AFortPlayerControllerAthena>(reinterpret_cast<UObject*>(State->GetOwningController())) : nullptr;
+        if (!Controller || Controller->GetPawn() || !Controller->bMarkedAlive)
+        {
+            continue;
+        }
+        GameMode->RestartPlayer(reinterpret_cast<AController*>(Controller));
+        // As RespawnPlayerAfterDeath does: the HUD draws the player dead while it is set.
+        if (Controller->GetPawn() && AFortPlayerStateAthena::HasEliminator() && FDeathInfo::HasInitialized() && State->DeathInfo.bInitialized)
+        {
+            State->ClearDeathInfo();
+        }
+        UE_LOG(LogFortUranium, Log, TEXT("Operation: Payload: %s was waiting for a respawn as the round ended, %s"), *Controller->GetName(),
+            Controller->GetPawn() ? TEXT("back for the next one") : TEXT("and got no pawn"));
+    }
+#endif
+}
+
 // Core's best guess at the round's POI camera, whose server code 12.50 strips: on the client ShowPOICamera only broadcasts
 // the HUD's delegate (OnRep_CurrentRoundPhase 0x1B00320) and OnRep_CurrentPOI (0x1B0AD40) only colours the route, so
 // nothing there views CurrentPOI's camera (the level's UraniumPOICamera, an ACobaltPOICameraActor registered by tag). Each
@@ -220,7 +253,12 @@ bool AFortAthenaMutator_Uranium::HasRoundMachine()
         // RegisteredPOIs (0x50) and UnusedPOIs (0x10) fill the 0x60 between PushCart and StormShieldClass; 21.40's
         // timer handles the padding after CurrentRoundPhase, up to MatchTimeAtStart; HighestGamePhaseProcessed and
         // WinningTeams the 0x20 between PushersAbandonedCartDuration and the overtime bits before DestroyActorsOnNewRound.
-        return IsAvailable() && AFortPlayerPushableCart::HasRoute() && Member_StormShieldClass.IsAvailable() && Member_CurrentPOI.IsAvailable()
+        const UScriptStruct* const POIStruct = FindObject<UScriptStruct>(nullptr, L"/Script/FortniteGame.UraniumPOIData");
+        const UScriptStruct* const RoundStruct = FindObject<UScriptStruct>(nullptr, L"/Script/FortniteGame.UraniumRoundData");
+        const UScriptStruct* const SingleRoundStruct = FindObject<UScriptStruct>(nullptr, L"/Script/FortniteGame.UraniumSingleRoundInfo");
+        return IsAvailable() && POIStruct && POIStruct->GetStructureSize() == sizeof(FUraniumPOIData) && RoundStruct && RoundStruct->GetStructureSize() == sizeof(FUraniumRoundData)
+            && SingleRoundStruct && SingleRoundStruct->GetStructureSize() == sizeof(FUraniumSingleRoundInfo) && AFortPlayerPushableCart::HasRoute()
+            && Member_StormShieldClass.IsAvailable() && Member_CurrentPOI.IsAvailable()
             && Member_NumberOfRounds.IsAvailable() && Member_RoundEndCondition.IsAvailable() && Member_CartMovementRuleOnNewRound.IsAvailable()
             && Member_bOnRoundEndSwitchTeamRoles.IsAvailable() && Member_bPerkSelectBeforePOICamera.IsAvailable() && Member_RoundPhaseDurations.IsAvailable()
             && Member_RoundData.IsAvailable() && Member_EndOfRoundStasisDelay.IsAvailable() && Member_CurrentRoundPhase.IsAvailable()
@@ -539,6 +577,11 @@ void AFortAthenaMutator_Uranium::HandleRoundPhase(EUraniumRoundPhase NewRoundPha
         return;
     }
     GetWorld()->GetTimerManager().ClearTimer(GetRoundPhaseTimerHandle());
+    // The match may have ended without the rounds, one team having left: no round goes on, and it has its winner.
+    if (const AFortGameModeAthena* const GameMode = AFortGameModeAthena::GetCurrent(this); GameMode && GameMode->IsInEndGamePhase())
+    {
+        return;
+    }
     CurrentRoundPhase = NewRoundPhase;
     ForceNetUpdate();
     UE_LOG(LogFortUranium, Log, TEXT("Operation: Payload: round %d, phase %d"), RoundData.CurrentRoundNumber + 1, static_cast<int32_t>(NewRoundPhase));
@@ -575,6 +618,7 @@ void AFortAthenaMutator_Uranium::HandleRoundPhase(EUraniumRoundPhase NewRoundPha
         // teams are teleported to the new route.
         SetupForNextRound();
         DestroyActorsForNewRound(this);
+        RestartPlayersForNextRound(this);
         BeginRoundTeleport();
         Next = EUraniumRoundPhase::FadeIn;
         break;
@@ -1182,46 +1226,26 @@ void AFortAthenaMutator_Uranium::EndMatch()
             WinningTeams.Add(Pair.Key);
         }
     }
-    MulticastSetWinningTeams(WinningTeams);
     AFortGameModeAthena* const GameMode = AFortGameModeAthena::GetCurrent(this);
     if (!GameMode || !Natives::AFortGameModeAthena_StartEndGamePhase || WinningTeams.Num() == 0)
     {
         UE_LOG(LogFortUranium, Warning, TEXT("Operation: Payload: the rounds are over, but the match can't end (%d winning teams)"), WinningTeams.Num());
         return;
     }
-    AFortPlayerControllerAthena* Winner = nullptr;
-    TArray<AFortPlayerControllerAthena*> Teammates;
+    MulticastSetWinningTeams(WinningTeams);
+    // Before the end game phase, which has the match's accolades reported.
     AGameStateBase* const GameState = GetWorld() ? GetWorld()->GetGameState() : nullptr;
-    for (APlayerState* const State : GameState ? static_cast<TArray<APlayerState*>&>(GameState->PlayerArray) : TArray<APlayerState*>())
+    for (APlayerState* const State : GameState && HasAccolades() ? static_cast<TArray<APlayerState*>&>(GameState->PlayerArray) : TArray<APlayerState*>())
     {
         AFortPlayerStateAthena* const AthenaState = Cast<AFortPlayerStateAthena>(reinterpret_cast<UObject*>(State));
         AFortPlayerControllerAthena* const Controller = AthenaState ? Cast<AFortPlayerControllerAthena>(reinterpret_cast<UObject*>(State->GetOwningController())) : nullptr;
-        if (!Controller || !WinningTeams.Contains(static_cast<uint8_t>(AthenaState->TeamIndex)))
-        {
-            continue;
-        }
-        AthenaState->Place = 1;
-        reinterpret_cast<AActor*>(AthenaState)->ForceNetUpdate();
-        // Before StartEndGamePhase, which has the match's accolades reported.
-        if (HasAccolades())
+        if (Controller && WinningTeams.Contains(static_cast<uint8_t>(AthenaState->TeamIndex)))
         {
             UFortAthenaMutatorUtilities::GrantAccoladeToPlayer(this, MatchWinAccoladeTag, Controller);
         }
-        if (!Winner)
-        {
-            Winner = Controller;
-        }
-        else
-        {
-            Teammates.Add(Controller);
-        }
     }
     UE_LOG(LogFortUranium, Log, TEXT("Operation: Payload: team %d wins the match with %d rounds"), static_cast<int32_t>(WinningTeams[0]), MostWins);
-    Natives::AFortGameModeAthena_StartEndGamePhase(GameMode, Winner, nullptr, nullptr, EDeathCause::GetUnspecified());
-    for (AFortPlayerControllerAthena* const Teammate : AFortPlayerControllerAthena::HasClientNotifyTeamWonFinisher() ? Teammates : TArray<AFortPlayerControllerAthena*>())
-    {
-        Teammate->ClientNotifyTeamWon(nullptr, nullptr, EDeathCause::GetUnspecified());
-    }
+    GameMode->EndMatchForTeams(WinningTeams);
 #endif
 }
 
@@ -1551,7 +1575,7 @@ void AFortAthenaMutator_Uranium::HookRoundMachine(void** VTable)
 {
 #if WITH_SERVER_CODE
     UFunction* const HandleRoundPhaseFunction = HasRoundMachine() ? FindStaticFunction_HandleRoundPhase() : nullptr;
-    // No UFunction any more in 14.20 (CL-14384759): only the game state's delegate calls it there.
+    // No UFunction any more in 14.20 (CL-14354056): only the game state's delegate calls it there.
     UFunction* const LevelsVisibleFunction = FindStaticFunction_OnAllAdditionalPlaylistLevelsVisible();
     if (!HandleRoundPhaseFunction)
     {

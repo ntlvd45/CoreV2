@@ -18,6 +18,7 @@
 #include "Athena/FortAthenaMapInfo.h"
 #include "Athena/FortGameModeAthena.h"
 #include "Athena/FortGameStateAthena.h"
+#include "Athena/FortSafeZoneIndicator.h"
 #include "Athena/FortPlayerControllerAthena.h"
 #include "Athena/FortPlayerPawnAthena.h"
 #include "Athena/FortPlayerStateAthena.h"
@@ -28,9 +29,12 @@
 #include "Athena/Mutators/FortAthenaMutator_Gibson.h"
 #include "Athena/Mutators/FortAthenaMutator_Payback.h"
 #include "Athena/Mutators/FortAthenaMutator_PlayerMarker.h"
+#include "Athena/Mutators/FortAthenaMutator_RespawnAndSpectateSelect.h"
+#include "Athena/Mutators/FortAthenaMutator_Infiltration.h"
 #include "Athena/Mutators/FortAthenaMutator_SynchronizedTeleport.h"
 #include "Athena/Mutators/FortAthenaMutator_Wax.h"
 #include "BlueprintGameplayTagLibrary.h"
+#include "Components/PrimitiveComponent.h"
 #include "Containers/Set.h"
 #include "Engine/World.h"
 #include "Finder.h"
@@ -67,9 +71,12 @@
 #include "UObject/UObjectGlobals.h"
 #include "UObject/UObjectIterator.h"
 #include "Logging/LogMacros.h"
+#include "Player/FortControllerComponent_PerkSystem.h"
 #if WITH_SERVER_CODE
 #include "FortAthenaMutator_CobaltHighTower.h"
+#include "FortAthenaMutator_Hydrogen.h"
 #include "FortAthenaMutator_InventoryOverride_CobaltHighTower.h"
+#include "HydrogenObjectiveActor.h"
 #endif
 
 DEFINE_LOG_CATEGORY_STATIC(LogAthenaBots, Log, All);
@@ -497,6 +504,10 @@ void AFortAthenaAIBotController::InitializeInventory(const FScriptArray& ItemLis
     // invokers nowhere and the navmesh Core generates around the bots never covered them (only the henchmen): no path from
     // where they stood. Epic's server had the island's navmesh prebuilt; registered as SetStartupInventoryCall does.
     UAthenaNavSystem::RegisterPlayerBotNavigationInvoker(reinterpret_cast<AActor*>(static_cast<APawn*>(Pawn)));
+    // Their death too, as SetStartupInventoryCall binds it. The game mode binds the pawns it finds at a phase change and after
+    // a death (BindMatchPawns): with no player bots in the match hardly anyone dies, so the guards and Marauders that came
+    // after the last phase change died unbound (no DeathInfo, no ClientReportKill, a Marauder left in its squad's map).
+    BindPossessedPawnDied(this, Cast<AFortPawn>(reinterpret_cast<UObject*>(GetPawn())));
     AddGibsonBotToSquad(this, Member_CachedBotManager.IsAvailable() ? static_cast<UObject*>(CachedBotManager) : nullptr);
 
     static int32_t Logged = 0;
@@ -970,6 +981,11 @@ void AFortAthenaAIBotController::NotifyPawnLoaded()
     {
         PlayerMarker->HandleInitNewPlayer(this);
     }
+    // Marvel Takeover: a bot in a player's squad is a place for the player to come back at.
+    if (AFortAthenaMutator_RespawnAndSpectateSelect* const RespawnSelect = IsAnAthenaGameParticipant() ? AFortAthenaMutator_RespawnAndSpectateSelect::GetCurrent(this) : nullptr)
+    {
+        RespawnSelect->AddRespawnTargetData(Cast<AFortPlayerStateAthena>(reinterpret_cast<UObject*>(static_cast<APlayerState*>(PlayerState))));
+    }
     // Not the henchmen and bosses, which are no players of the match, nor Core's own bots (FCoreAthenaBotController).
     UWorld* const World = GetWorld();
     AFortGameStateAthena* const GameState = World ? Cast<AFortGameStateAthena>(reinterpret_cast<UObject*>(World->GetGameState())) : nullptr;
@@ -1038,6 +1054,8 @@ void AFortAthenaAIBotController::NotifyPawnLoaded()
     {
         GivePlaylistLoadout(GameState->GamePhase == EAthenaGamePhase::GetAircraft());
     }
+    UFortControllerComponent_PerkSystem::GrantSpyTechToBot(this);
+    SkydiveToCapturePoint();
     if (const AFortAthenaMutator_Cobalt* const Knockout = AFortAthenaMutator_Cobalt::GetCurrent(this); Knockout && Knockout->RespawnsPlayers())
     {
         const AFortPlayerStateAthena* const State = Cast<AFortPlayerStateAthena>(reinterpret_cast<UObject*>(static_cast<APlayerState*>(PlayerState)));
@@ -1959,6 +1977,13 @@ struct FBotPowers
     bool bMelee = false;
     // RunIntoStormShield has stopped the bot's tree.
     bool bRunsIntoShield = false;
+    // RunToObjective has.
+    bool bRunsToObjective = false;
+    // Its last leg: where the bot stood, and how long it was.
+    FVector RunFrom;
+    float RunLeg = 0.0f;
+    // Marvel Takeover's: the capture point it goes for.
+    TWeakObjectPtr<AHydrogenObjectiveActor> CapturePoint;
     FTimerHandle UseTimerHandle;
 };
 static TMap<TWeakObjectPtr<AFortAthenaAIBotController>, FBotPowers> PowersOfBots;
@@ -1975,6 +2000,27 @@ static FBotPowers& PowersOf(AFortAthenaAIBotController* Bot)
     return PowersOfBots.FindOrAdd(TWeakObjectPtr<AFortAthenaAIBotController>(Bot));
 }
 #endif
+
+void AFortAthenaAIBotController::GiveMissingWeapon(UFortWeaponItemDefinition* Weapon)
+{
+#if WITH_SERVER_CODE
+    AFortInventory* const BotInventory = HasInventory() ? static_cast<AFortInventory*>(Inventory) : nullptr;
+    if (!Weapon || !BotInventory)
+    {
+        return;
+    }
+    for (UFortWorldItem* Item : static_cast<FFortItemList&>(BotInventory->Inventory).ItemInstances)
+    {
+        if (DefinitionOf(Item) == Weapon)
+        {
+            return;
+        }
+    }
+    TArray<UFortWeaponItemDefinition*> Given;
+    Given.Add(Weapon);
+    SwapGrantedItems(TArray<UFortWeaponItemDefinition*>(), Given);
+#endif
+}
 
 void AFortAthenaAIBotController::GivePlaylistLoadout(bool bInitialSpawn)
 {
@@ -2295,6 +2341,8 @@ void AFortAthenaAIBotController::SkydiveIntoStormShield(const AFortAthenaMutator
     {
         return;
     }
+    // The last fight's move goes on in the air and steers the fall away from its destination.
+    StopMovement();
     // Toward where the shield closes in to, as the enemies do, but no further than half its radius from its middle: some of
     // the POIs' AvailableShrinkLocations lie outside the shield as it starts (14.10's PowerPlant: 24000 away, radius 20480).
     // The shield as the fall ends: it loses up to 1500 in one and moves on toward its shrink location meanwhile (14.10's
@@ -2311,8 +2359,276 @@ void AFortAthenaAIBotController::SkydiveIntoStormShield(const AFortAthenaMutator
     SetSkydiveDestination(FVector(Center.X + (Goal.X - Center.X) * Part + (FMath::FRand() * 2.0f - 1.0f) * Spread,
         Center.Y + (Goal.Y - Center.Y) * Part + (FMath::FRand() * 2.0f - 1.0f) * Spread, Center.Z));
     // SetPowers' timer: a bot without powers (Operation: Knockout) has the run into the shield from it.
+    if (PowersOf(this).Powers.Num() == 0)
+    {
+        StartUsingPowers();
+    }
+#endif
+}
+
+EPathFollowingRequestResult::Type AFortAthenaAIBotController::RunLegToward(const FVector& To, float Leg, bool& bOutOnNavMesh)
+{
+#if WITH_SERVER_CODE
+    AActor* const Self = reinterpret_cast<AActor*>(this);
+    UObject* const Brain = IsBrainRunning(Self) ? BrainOf(Self) : nullptr;
+    if (UFunction* const StopLogic = Brain ? Brain->FindFunction(FName(L"StopLogic")) : nullptr)
+    {
+        Reflection::FParams StopParams(StopLogic, true);
+        StopParams.Call(Brain);
+    }
+    const FVector Location = reinterpret_cast<AActor*>(static_cast<APawn*>(Pawn))->GetTransform().GetLocation();
+    const float Part = Leg / FMath::Max(HorizontalDistance(Location, To), 1.0f);
+    // The last leg ends at To's own height: from the bot's, one at the foot of a raised place found the navmesh beside it.
+    const FVector Ahead = Part >= 1.0f ? To : Location + FVector((To.X - Location.X) * Part, (To.Y - Location.Y) * Part, 0.0f);
+    FVector Goal;
+    bOutOnNavMesh = UNavigationSystem::K2_ProjectPointToNavigation(reinterpret_cast<UObject*>(GetWorld()), Ahead, Goal, nullptr, FVector(1000.0f, 1000.0f, 5000.0f));
+    return MoveToLocation(bOutOnNavMesh ? Goal : Ahead, 100.0f, true, bOutOnNavMesh);
+#else
+    return EPathFollowingRequestResult::Failed;
+#endif
+}
+
+bool AFortAthenaAIBotController::RunToObjective(const FVector* Objective, float Inside, float InsideHeight, bool bPastEnemies)
+{
+#if WITH_SERVER_CODE
+    FBotPowers* const Held = PowersOfBots.Find(TWeakObjectPtr<AFortAthenaAIBotController>(this));
+    const AFortPlayerStateAthena* const BotPlayerState = Cast<AFortPlayerStateAthena>(reinterpret_cast<UObject*>(static_cast<APlayerState*>(PlayerState)));
+    APawn* const BotPawn = Pawn;
+    if (!Held || !BotPlayerState || !BotPawn || (!Objective && !Held->bRunsToObjective))
+    {
+        return false;
+    }
+    UCharacterMovementComponent* const Movement = static_cast<UCharacterMovementComponent*>(reinterpret_cast<ACharacter*>(BotPawn)->CharacterMovement);
+    if (!Movement || static_cast<int32_t>(Movement->MovementMode) == 3)
+    {
+        return Held->bRunsToObjective;
+    }
+    AActor* const Self = reinterpret_cast<AActor*>(this);
+    const FVector Location = reinterpret_cast<AActor*>(BotPawn)->GetTransform().GetLocation();
+    const FVector Spot = Objective ? *Objective : Location;
+    const float Distance = HorizontalDistance(Location, Spot);
+    // An enemy near by is its tree's to fight: no evaluator runs while the tree is stopped, so it is looked for here. A bot that
+    // fights runs on only once they are farther.
+    const float Near = Held->bRunsToObjective ? 2500.0f : 3500.0f;
+    bool bEnemyNear = false;
+    AGameStateBase* const GameState = GetWorld() ? GetWorld()->GetGameState() : nullptr;
+    for (APlayerState* const State : GameState ? static_cast<TArray<APlayerState*>&>(GameState->PlayerArray) : TArray<APlayerState*>())
+    {
+        const AFortPlayerStateAthena* const Other = Cast<AFortPlayerStateAthena>(reinterpret_cast<UObject*>(State));
+        const AController* const Controller = Other && static_cast<uint8_t>(Other->TeamIndex) != static_cast<uint8_t>(BotPlayerState->TeamIndex) ? State->GetOwningController() : nullptr;
+        const AFortPawn* const Enemy = Controller ? Cast<AFortPawn>(reinterpret_cast<UObject*>(Controller->GetPawn())) : nullptr;
+        bEnemyNear = bEnemyNear || (Enemy && !Enemy->IsDead() && FVector::Dist(Location, Enemy->GetTransform().GetLocation()) < Near);
+    }
+    // Nor from a fight at any distance: EAlertLevel's Threatened (3), which only a running tree keeps up to date.
+    const bool bFights = !Held->bRunsToObjective && IsBrainRunning(Self)
+        && BlackboardEnum(BlackboardOf(Self), FName(L"AIEvaluator_Global_AlertLevel")) == 3;
+    // A leg can end at a wall, and the next ones there too: a longer one finds the way round it, and after one all the way the
+    // tree has the bot until the next look, with its unstuck behaviour.
+    const bool bStuck = Held->bRunsToObjective && FVector::Dist(Location, Held->RunFrom) < 100.0f;
+    const bool bGivesUp = bStuck && Held->RunLeg >= Distance;
+    const float Leg = FMath::Min(Distance, bStuck ? Held->RunLeg * 2.0f : 3000.0f);
+    const bool bRun = Objective && (bPastEnemies || (!bEnemyNear && !bFights)) && !bGivesUp && (Distance > Inside * (Held->bRunsToObjective ? 0.6f : 1.0f) || (InsideHeight > 0.0f && FMath::Abs(Location.Z - Spot.Z) > InsideHeight));
+    if (bRun)
+    {
+        bool bOnNavMesh = false;
+        const auto Result = RunLegToward(Spot, Leg, bOnNavMesh);
+        Held->RunFrom = Location;
+        Held->RunLeg = Leg;
+        static int32_t Logged = 0;
+        if (!Held->bRunsToObjective && Logged < 20)
+        {
+            ++Logged;
+            UE_LOG(LogAthenaBots, Log, TEXT("Phoebe: %s runs to its objective at %.0f, %.0f, %.0f away, %s the navmesh, move request %d"), *GetName(), Spot.X, Spot.Y, Distance,
+                bOnNavMesh ? L"on" : L"off", static_cast<int32_t>(Result));
+        }
+    }
+    else if (Held->bRunsToObjective && !IsBrainRunning(Self))
+    {
+        StopMovement();
+        RunBehaviorTree(nullptr);
+    }
+    Held->bRunsToObjective = bRun;
+    return bRun;
+#else
+    return false;
+#endif
+}
+
+bool AFortAthenaAIBotController::RunToIntel()
+{
+#if WITH_SERVER_CODE
+    const AFortAthenaMutator_Infiltration* const Infiltration = AFortAthenaMutator_Infiltration::GetCurrent(this);
+    if (!Infiltration)
+    {
+        return false;
+    }
+    // The spawn point makes its intel as the round's players are let in (14.10 0x20C8F90).
+    const AInfiltrationCarryObjectSpawnPoint* const SpawnPoint = Infiltration->CurrentSpawnPoint;
+    const AActor* const Intel = SpawnPoint ? static_cast<AActor*>(SpawnPoint->CachedIntelActor) : nullptr;
+    if (!Intel)
+    {
+        return RunToObjective(nullptr, 0.0f);
+    }
+    const FVector Spot = Intel->GetTransform().GetLocation();
+    return RunToObjective(&Spot, 1200.0f);
+#else
+    return false;
+#endif
+}
+
+#if WITH_SERVER_CODE
+// The circle of Marvel Takeover once it goes from place to place, or null.
+static const AFortSafeZoneIndicator* TakeoverCircle(const AFortAthenaMutator_Hydrogen* Takeover, const AFortGameStateAthena* GameState)
+{
+    return Takeover->bStormActive && GameState && AFortSafeZoneIndicator::HasNextCenter() && AFortSafeZoneIndicator::HasShrinkTimes() && AFortSafeZoneIndicator::HasLastRadius()
+        ? static_cast<AFortSafeZoneIndicator*>(GameState->SafeZoneIndicator) : nullptr;
+}
+#endif
+
+AHydrogenObjectiveActor* AFortAthenaAIBotController::PickCapturePoint()
+{
+#if WITH_SERVER_CODE
+    const AFortAthenaMutator_Hydrogen* const Takeover = AFortAthenaMutator_Hydrogen::GetCurrent(this);
+    const AFortPlayerStateAthena* const BotPlayerState = Cast<AFortPlayerStateAthena>(reinterpret_cast<UObject*>(static_cast<APlayerState*>(PlayerState)));
+    const APawn* const BotPawn = Pawn;
+    if (!Takeover || !BotPlayerState || !BotPawn || Takeover->bWinnerDeclared)
+    {
+        return nullptr;
+    }
+    const uint8_t Team = static_cast<uint8_t>(BotPlayerState->TeamIndex);
+    const FVector Location = reinterpret_cast<const AActor*>(BotPawn)->GetTransform().GetLocation();
     FBotPowers& Held = PowersOf(this);
-    if (UWorld* const World = GetWorld(); World && Held.Powers.Num() == 0)
+    // Where the circle goes and for how long yet: a point the storm has by the time the bot is there is none to go for or stay at.
+    const AFortGameStateAthena* const GameState = Cast<AFortGameStateAthena>(reinterpret_cast<UObject*>(GetWorld()->GetGameState()));
+    const AFortSafeZoneIndicator* const SafeZone = TakeoverCircle(Takeover, GameState);
+    const float TimeToNext = SafeZone ? static_cast<float>(SafeZone->SafeZoneFinishShrinkTime) - GameState->GetServerWorldTimeSeconds() : 0.0f;
+    const FVector WayToNext = TimeToNext > 0.0f ? static_cast<const FVector&>(SafeZone->NextCenter) - SafeZone->GetSafeZoneCenter() : FVector(0.0f, 0.0f, 0.0f);
+    // The nearest point its team doesn't hold for good; each teammate who goes for one already makes it farther. With all of
+    // them held, the nearest is kept.
+    AHydrogenObjectiveActor* Best = nullptr;
+    float BestCost = 0.0f;
+    for (AHydrogenObjectiveActor* const Point : static_cast<const TArray<AHydrogenObjectiveActor*>&>(Takeover->CapturePointActors))
+    {
+        // Before the circle sets out no point is on yet: those it stands over are the first.
+        if (!Point || (!Point->bIsActive && (Takeover->bStormActive || !Takeover->IsInStormShield(Point->GetTransform().GetLocation()))))
+        {
+            continue;
+        }
+        const FVector Spot = Point->GetTransform().GetLocation();
+        if (TimeToNext > 0.0f)
+        {
+            // A run is some 500 a second; 10 s to take the point and to get away from it.
+            const float Part = FMath::Min((HorizontalDistance(Location, Spot) / 500.0f + 10.0f) / TimeToNext, 1.0f);
+            if (!Takeover->IsInStormShield(FVector(Spot.X - WayToNext.X * Part, Spot.Y - WayToNext.Y * Part, Spot.Z)))
+            {
+                continue;
+            }
+        }
+        int32_t Teammates = 0;
+        for (const auto& Other : PowersOfBots)
+        {
+            const AFortAthenaAIBotController* const Bot = Other.Key.Get();
+            const AFortPlayerStateAthena* const State = Bot && Bot != this ? Cast<AFortPlayerStateAthena>(reinterpret_cast<UObject*>(static_cast<APlayerState*>(Bot->PlayerState))) : nullptr;
+            Teammates += State && static_cast<uint8_t>(State->TeamIndex) == Team && Other.Value.CapturePoint.Get() == Point ? 1 : 0;
+        }
+        const bool bHeld = Point->OwningTeam == Team && Point->HydrogenCaptureStateEnum == EHydrogenCaptureStateEnum::Captured;
+        const float Cost = (HorizontalDistance(Location, Spot) + 3000.0f) * (1.0f + 0.25f * Teammates) + (bHeld ? 100000.0f : 0.0f) - (Held.CapturePoint.Get() == Point ? 1500.0f : 0.0f);
+        if (!Best || Cost < BestCost)
+        {
+            Best = Point;
+            BestCost = Cost;
+        }
+    }
+    Held.CapturePoint = Best;
+    return Best;
+#else
+    return nullptr;
+#endif
+}
+
+void AFortAthenaAIBotController::SkydiveToCapturePoint()
+{
+#if WITH_SERVER_CODE
+    if (!AFortAthenaMutator_Hydrogen::GetCurrent(this))
+    {
+        return;
+    }
+    if (const AHydrogenObjectiveActor* const Point = PickCapturePoint())
+    {
+        const FVector Spot = Point->GetTransform().GetLocation();
+        SetSkydiveDestination(FVector(Spot.X + (FMath::FRand() * 2.0f - 1.0f) * 1500.0f, Spot.Y + (FMath::FRand() * 2.0f - 1.0f) * 1500.0f, Spot.Z));
+        // SetPowers' timer: a bot without powers has the run to the point from it.
+        if (PowersOf(this).Powers.Num() == 0)
+        {
+            StartUsingPowers();
+        }
+    }
+    else if (FBotPowers* const Held = PowersOfBots.Find(TWeakObjectPtr<AFortAthenaAIBotController>(this)); Held && Held->bRunsToObjective && !IsBrainRunning(reinterpret_cast<AActor*>(this)))
+    {
+        // It died on its way and there is no point to go for now: its tree flies the fall.
+        Held->bRunsToObjective = false;
+        RunBehaviorTree(nullptr);
+    }
+#endif
+}
+
+bool AFortAthenaAIBotController::RunToCapturePoint()
+{
+#if WITH_SERVER_CODE
+    // Another mode's objective is not this one's to call off.
+    const AFortAthenaMutator_Hydrogen* const Takeover = AFortAthenaMutator_Hydrogen::GetCurrent(this);
+    const APawn* const BotPawn = Pawn;
+    if (!Takeover || !BotPawn)
+    {
+        return false;
+    }
+    const AHydrogenObjectiveActor* const Point = PickCapturePoint();
+    const AFortSafeZoneIndicator* const SafeZone = Takeover->bWinnerDeclared ? nullptr : TakeoverCircle(Takeover, Cast<AFortGameStateAthena>(reinterpret_cast<UObject*>(GetWorld()->GetGameState())));
+    // Out in the storm nothing holds it up: the tree fights whom it meets there, and the circle goes on without it.
+    const bool bInStorm = SafeZone && !Takeover->IsInStormShield(reinterpret_cast<const AActor*>(BotPawn)->GetTransform().GetLocation());
+    if (!Point && SafeZone)
+    {
+        // No point to go for: it goes with the circle.
+        const FVector Center = SafeZone->GetSafeZoneCenter();
+        return RunToObjective(&Center, static_cast<float>(SafeZone->Radius) * 0.6f, 0.0f, bInStorm);
+    }
+    if (!Point)
+    {
+        return RunToObjective(nullptr, 0.0f);
+    }
+    const FVector Spot = Point->GetTransform().GetLocation();
+    UPrimitiveComponent* const Collision = static_cast<UPrimitiveComponent*>(Point->CaptureCollisionComponent);
+    const FVector Extent = Collision ? Collision->GetBounds().BoxExtent : FVector(500.0f, 500.0f, 500.0f);
+    return RunToObjective(&Spot, FMath::Max(FMath::Min(Extent.X, Extent.Y) * 0.6f, 150.0f), FMath::Max(Extent.Z, 200.0f), bInStorm);
+#else
+    return false;
+#endif
+}
+
+void AFortAthenaAIBotController::StartOnGround()
+{
+#if WITH_SERVER_CODE
+    UObject* const Blackboard = BlackboardOf(reinterpret_cast<AActor*>(this));
+    SetBlackboardBool(Blackboard, FName(L"AIEvaluator_Global_IsInBus"), false);
+    SetBlackboardBool(Blackboard, FName(L"AIEvaluator_Global_HasEverJumpedFromBusKey"), true);
+    SetBlackboardBool(Blackboard, FName(L"AIEvaluator_Global_HasEverJumpedFromBusAndLandedKey"), true);
+    AFortPlayerStateZone* const State = Cast<AFortPlayerStateZone>(reinterpret_cast<UObject*>(static_cast<APlayerState*>(PlayerState)));
+    if (State && AFortPlayerStateZone::HasEverSkydivedFromBus())
+    {
+        State->bHasEverSkydivedFromBus = true;
+    }
+    if (State && AFortPlayerStateZone::HasEverSkydivedFromBusAndLanded())
+    {
+        State->bHasEverSkydivedFromBusAndLanded = true;
+    }
+#endif
+}
+
+void AFortAthenaAIBotController::StartUsingPowers()
+{
+#if WITH_SERVER_CODE
+    FBotPowers& Held = PowersOf(this);
+    if (UWorld* const World = GetWorld())
     {
         World->GetTimerManager().SetTimer(Held.UseTimerHandle, FTimerDelegate::CreateUObject(this, &AFortAthenaAIBotController::UsePowers), 1.5f + FMath::FRand(), true);
     }
@@ -2347,18 +2663,9 @@ bool AFortAthenaAIBotController::RunIntoStormShield()
     const bool bRun = Radius > 0.0f && Distance > Edge * (Held->bRunsIntoShield ? 0.8f : 1.0f);
     if (bRun)
     {
-        UObject* const Brain = IsBrainRunning(Self) ? BrainOf(Self) : nullptr;
-        if (UFunction* const StopLogic = Brain ? Brain->FindFunction(FName(L"StopLogic")) : nullptr)
-        {
-            Reflection::FParams StopParams(StopLogic, true);
-            StopParams.Call(Brain);
-        }
         // A leg at a time: the bots' navmesh is made around them.
-        const float Leg = FMath::Min(Distance - Radius * 0.5f, 3000.0f);
-        const FVector Ahead = Location + FVector((Center.X - Location.X) / Distance * Leg, (Center.Y - Location.Y) / Distance * Leg, 0.0f);
-        FVector Goal;
-        const bool bOnNavMesh = UNavigationSystem::K2_ProjectPointToNavigation(reinterpret_cast<UObject*>(GetWorld()), Ahead, Goal, nullptr, FVector(1000.0f, 1000.0f, 5000.0f));
-        const auto Result = MoveToLocation(bOnNavMesh ? Goal : Ahead, 100.0f, true, bOnNavMesh);
+        bool bOnNavMesh = false;
+        const auto Result = RunLegToward(Center, FMath::Min(Distance - Radius * 0.5f, 3000.0f), bOnNavMesh);
         static int32_t Logged = 0;
         if (!Held->bRunsIntoShield && Logged < 20)
         {
@@ -2401,11 +2708,19 @@ void AFortAthenaAIBotController::UsePowers()
     AFortPlayerPawnAthena* const BotPawn = Cast<AFortPlayerPawnAthena>(reinterpret_cast<UObject*>(static_cast<APawn*>(Pawn)));
     AFortPlayerStateAthena* const BotPlayerState = Cast<AFortPlayerStateAthena>(reinterpret_cast<UObject*>(static_cast<APlayerState*>(PlayerState)));
     UAbilitySystemComponent* const AbilitySystem = BotPlayerState ? static_cast<UAbilitySystemComponent*>(BotPlayerState->AbilitySystemComponent) : nullptr;
+    // A survivor of the last round falls from where it stood: it is marked as landed again after the teleport (the build's setters:
+    // 14.10 0x2A10140, a skydive's end, and 0x1F096C0, the glide task's), and its FreeFalling evaluator then flies to its own
+    // cached place, the world's origin.
+    if (BotPawn && BotPlayerState && !BotPawn->IsDead() && (BotPawn->bIsSkydiving || BotPawn->bIsParachuteOpen) && AFortPlayerStateZone::HasEverSkydivedFromBusAndLanded() && BotPlayerState->bHasEverSkydivedFromBusAndLanded)
+    {
+        SkydiveIntoStormShield(AFortAthenaMutator_Cobalt::GetCurrent(this));
+        SkydiveToCapturePoint();
+    }
     if (!Held || !AbilitySystem || !BotPawn || BotPawn->IsDead() || BotPawn->bIsDBNO || BotPawn->bIsSkydiving || BotPawn->bIsParachuteOpen || BotPawn->StasisMode != EFortPawnStasisMode::GetNone())
     {
         return;
     }
-    if (RunIntoStormShield())
+    if (RunIntoStormShield() || RunToIntel() || RunToCapturePoint())
     {
         return;
     }
