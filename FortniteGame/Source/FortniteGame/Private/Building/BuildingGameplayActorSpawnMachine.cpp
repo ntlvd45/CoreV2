@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "Building/BuildingGameplayActorSpawnMachine.h"
+#include "Athena/AI/CoreAthenaBotManager.h"
 #include "Athena/FortGameModeAthena.h"
 #include "Athena/FortGameStateAthena.h"
 #include "Athena/FortPlayerControllerAthena.h"
@@ -138,6 +139,15 @@ void ABuildingGameplayActorSpawnMachine::ResurrectPlayer(int32_t Index)
 
     AFortPlayerControllerAthena* Controller = ControllerOf(World, Ids[Index]);
     AFortPlayerStateAthena* PlayerState = Controller ? Cast<AFortPlayerStateAthena>(reinterpret_cast<UObject*>(static_cast<APlayerState*>(Controller->PlayerState))) : nullptr;
+    // ControllerOf only resolves player controllers. Consume a bot card once, on the same
+    // timer as a player's card, without treating its AI controller as a player controller.
+    if (!Controller && Ids[Index].IsValid())
+    {
+        if (FCoreAthenaBotManager* Bots = FCoreAthenaBotManager::Get())
+        {
+            Bots->RebootAtVan(this, Ids[Index].ToString(), World->GetTimeSeconds());
+        }
+    }
     // Only a player the interaction marked: a teammate who left, or one already back, stays as they are.
     if (PlayerState && PlayerState->bResurrectingNow)
     {

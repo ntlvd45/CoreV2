@@ -2,6 +2,20 @@
 
 #include <stdint.h>
 
+// Only an unclaimed card expires. A collected id belongs to the squad until the van consumes it.
+struct FCoreChapterOneCard
+{
+    static constexpr bool CanPickUp(float Now, float Expires, float Range, bool bDown, bool bClear)
+    {
+        return Now < Expires && Range <= 180.0f && !bDown && bClear;
+    }
+
+    static constexpr bool CanReturn(bool bDead, bool bCollected, bool bRespawning, bool bSafeZones)
+    {
+        return bDead && bCollected && !bRespawning && bSafeZones;
+    }
+};
+
 // Compare short moves with fighting from the current angle. Scores are relative to
 // that safe default. A better shot never makes an unsafe destination walkable.
 struct FCoreChapterOneTactics

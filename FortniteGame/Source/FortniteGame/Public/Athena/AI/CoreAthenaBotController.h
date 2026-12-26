@@ -17,6 +17,7 @@ struct FGameplayTagContainer;
 class AAIController;
 class AActor;
 class APlayerState;
+class ABuildingGameplayActorSpawnMachine;
 class ABuildingActor;
 class ABuildingContainer;
 class AAthenaCapturePoint;
@@ -670,6 +671,9 @@ public:
     bool IsRespawnPending() const { return RespawnTime >= 0.0f; }
     // Alive, or dead and coming back: still in the match, as a respawning player stays among the game mode's alive players.
     bool IsInMatch() const { return IsAlive() || IsRespawnPending(); }
+    ABuildingActor* DroppedCard() const { return RebootCard.Get(); }
+    bool HasCollectedCard() const { return bCardCollected; }
+    bool ReturnAtVan(ABuildingGameplayActorSpawnMachine* Van, float Now);
     void RespawnPlayerAfterDeath(float Now);
     static constexpr float RespawnDelay = 10.0f;
     void AddKill(bool bVictimIsBot);
@@ -1080,6 +1084,10 @@ private:
     // 8.30 to 10.40: a bot on a player's team picks up its eliminated players' Reboot Cards and brings them back at a
     // Reboot Van, out of a fight and ahead of the storm. One bot of the squad goes for a card or for the van
     // (GetRebootTarget, the one it is busy with).
+    void DropRebootCard(float Now);
+    void TickRebootCard(float Now);
+    bool CollectRebootCard(AFortPlayerPawnAthena* Collector, float Now);
+    void ClearDeathInfo();
     bool RebootTeammate(float Now);
     ABuildingActor* GetRebootTarget(float Now) const;
     // A bot on a player's team brings a player close by what they lack and it can spare (a gun, ammo, healing), out of a
@@ -1476,6 +1484,10 @@ private:
     float RetryReviveAt = 0.0f;
     // RebootTeammate's card or van, the eliminated player whose component has the ids for the van, how close it got and
     // when, when it was last at it, when the interaction it holds is done and when it looks for the next target.
+    TWeakObjectPtr<ABuildingActor> RebootCard;
+    float CardExpires = 0.0f;
+    float NextCardCheck = 0.0f;
+    bool bCardCollected = false;
     TWeakObjectPtr<ABuildingActor> RebootTarget;
     TWeakObjectPtr<AFortPlayerControllerAthena> RebootPlayer;
     float RebootClosest = 0.0f;

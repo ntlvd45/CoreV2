@@ -221,6 +221,8 @@ public:
     // side of their own while it was paused, so with one player in, all of them went to the other side (50 bots, the
     // player's side empty) and "Fill players' teams with bots" gave the player's squad none: no bot teammates at all.
     bool HasSquadsInTeams() const { return GetTeamSize() > MaxSquadSize && PlaylistTeams >= 2; }
+    TArray<FCoreAthenaBotController*> RebootableTeammates(const FCoreAthenaBotController* Bot) const;
+    bool RebootAtVan(ABuildingGameplayActorSpawnMachine* Van, const FString& Id, float Now);
     TArray<FCoreAthenaBotController*> TeammatesOf(const FCoreAthenaBotController* Bot) const;
     // A bot's teammates who are players (a bot on a player's team, "Fill players' teams with bots"; in a large team game,
     // in a player's squad): their pawns, of the ones still in the match.

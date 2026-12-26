@@ -4032,6 +4032,38 @@ void FCoreAthenaBotManager::NoteBotHit(FCoreAthenaBotController* Attacker, AFort
     BotHits.Add({ TWeakObjectPtr<AFortPawn>(Victim), TWeakObjectPtr<AFortPlayerStateAthena>(Attacker->GetPlayerState()), Now });
 }
 
+TArray<FCoreAthenaBotController*> FCoreAthenaBotManager::RebootableTeammates(const FCoreAthenaBotController* Bot) const
+{
+    TArray<FCoreAthenaBotController*> Result;
+    for (const auto& Other : PlayerBots)
+    {
+        if ((Other->DroppedCard() || Other->HasCollectedCard()) && SquadKeyOf(Other.Get()) == SquadKeyOf(Bot))
+        {
+            Result.Add(Other.Get());
+        }
+    }
+    return Result;
+}
+
+bool FCoreAthenaBotManager::RebootAtVan(ABuildingGameplayActorSpawnMachine* Van, const FString& Id, float Now)
+{
+#if WITH_SERVER_CODE
+    if (bChapterOneDecisions && !bMatchEnded && !Id.IsEmpty())
+    {
+        for (const auto& Bot : PlayerBots)
+        {
+            AFortPlayerStateAthena* State = Bot->HasCollectedCard() ? Bot->GetPlayerState() : nullptr;
+            if (State && State->UniqueId.IsValid() && State->UniqueId.ToString().Equals(Id) && Bot->ReturnAtVan(Van, Now))
+            {
+                UpdateCounts();
+                return true;
+            }
+        }
+    }
+#endif
+    return false;
+}
+
 TArray<FCoreAthenaBotController*> FCoreAthenaBotManager::TeammatesOf(const FCoreAthenaBotController* Bot) const
 {
     // In a large team game a bot's squad: the rest of its team of 20 isn't who it lands, regroups and revives with.

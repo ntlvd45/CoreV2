@@ -93,6 +93,10 @@ public:
     // the van.
     static void HookNatives();
 
+    // Also used for Core's AI controllers, which cannot run the player restart path.
+    void OnPlayerPawnResurrected(class APawn* PlayerPawn);
+    bool RebootPlayersInAir();
+
 private:
     // 21.40's name and signature (0x14958D850, empty there too; its ServerOnAttemptInteract binds a lambda to
     // StartResurrectionTimerHandle, 8.30's a method taking only the van): what the interaction's timer runs once
@@ -104,9 +108,7 @@ private:
     // Core's: rebooting the player at Index of the van's PlayerIdsForResurrection, then the next one after
     // ResurrectionNextPlayerDelay, then OnResurrectionCompleted.
     void ResurrectPlayer(int32_t Index);
-    void OnPlayerPawnResurrected(class APawn* PlayerPawn);
     void OnResurrectionCompleted();
-    bool RebootPlayersInAir();
 
     DECLARE_FUNCTION(execSetSpawnMachineState);
     static inline FNativeFuncPtr SetSpawnMachineStateNative = nullptr;

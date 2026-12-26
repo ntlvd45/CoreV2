@@ -7,6 +7,17 @@ using Rules = FCoreChapterOneBotDecisions;
 
 static void TestPositioning()
 {
+    using Card = FCoreChapterOneCard;
+    static_assert(Card::CanPickUp(89, 90, 180, false, true));
+    static_assert(!Card::CanPickUp(90, 90, 180, false, true));
+    static_assert(!Card::CanPickUp(1, 90, 181, false, true));
+    static_assert(!Card::CanPickUp(1, 90, 100, true, true));
+    static_assert(!Card::CanPickUp(1, 90, 100, false, false));
+    static_assert(Card::CanReturn(true, true, false, true));
+    static_assert(!Card::CanReturn(false, true, false, true));
+    static_assert(!Card::CanReturn(true, false, false, true));
+    static_assert(!Card::CanReturn(true, true, true, true));
+    static_assert(!Card::CanReturn(true, true, false, false));
     static_assert(Rules::TeleportVisible(5000, -5000));
     static_assert(!Rules::TeleportVisible(5001, -5001));
     static_assert(Rules::TeleportVisible(18000, 5000));

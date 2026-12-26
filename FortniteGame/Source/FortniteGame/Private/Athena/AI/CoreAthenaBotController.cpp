@@ -3261,6 +3261,10 @@ void FCoreAthenaBotController::EnterAircraft(AFortAthenaAircraft* InAircraft, fl
 
 void FCoreAthenaBotController::Destroy()
 {
+    if (ABuildingActor* Card = RebootCard.Get())
+    {
+        Card->K2_DestroyActor();
+    }
     OnEndSpectating();
     StopFiring();
     if (AFortPlayerPawnAthena* Pawn = GetPawn())
@@ -3973,6 +3977,10 @@ void FCoreAthenaBotController::Tick(float Now, float DeltaSeconds)
         {
             RespawnPlayerAfterDeath(Now);
             return;
+        }
+        if (CardExpires > 0.0f && Now >= NextCardCheck && !bCardCollected)
+        {
+            TickRebootCard(Now);
         }
         TickSpectating(Now);
         return;
@@ -14736,6 +14744,178 @@ bool FCoreAthenaBotController::ShareWithTeammate(float Now)
 #endif
 }
 
+// The native pickup requires an AFortPlayerControllerAthena owner. A Core bot has an AI
+// controller instead. Keep its identity on the bot and copy the id, never a fake controller.
+void FCoreAthenaBotController::DropRebootCard(float Now)
+{
+#if WITH_SERVER_CODE
+    if (!bOnPlayersTeam || !Manager->UseChapterOneDecisions() || Manager->GetTeamSize() < 2 || !ABuildingGameplayActorSpawnMachine::CanBotsReboot())
+    {
+        return;
+    }
+    AFortPlayerStateAthena* State = GetPlayerState();
+    UWorld* World = Manager->GetGameMode()->GetWorld();
+    AFortGameStateAthena* GameState = Cast<AFortGameStateAthena>(reinterpret_cast<UObject*>(World->GetGameState()));
+    if (!State || !State->UniqueId.IsValid() || !GameState || GameState->GamePhase != EAthenaGamePhase::GetSafeZones()
+        || (Manager->PlayerTeammatesOf(this).Num() == 0 && Manager->TeammatesOf(this).Num() == 0))
+    {
+        return;
+    }
+    Reflection::FParams Enabled(GameState->FindFunction(FName(L"IsResurrectionEnabled", FNAME_Find)), true);
+    if (!Enabled.Set(L"PlayerPawn", static_cast<UObject*>(nullptr)) || !Enabled.Call(reinterpret_cast<UObject*>(GameState)) || !Enabled.Take<bool>(L"ReturnValue"))
+    {
+        return;
+    }
+    UClass* Class = FindObject<UClass>(ANY_PACKAGE, L"BGA_Athena_SCMachine_Pickup_C");
+    if (!Class || !Class->IsChildOf(ABuildingGameplayActorSpawnChip::StaticClass()))
+    {
+        UE_LOG(LogAthenaBots, Warning, TEXT("Chapter 1 reboot: no loaded pickup class for %s"), *BotName);
+        return;
+    }
+    FTransform Transform;
+    Transform.SetLocation(GetPawn() ? LocationOf(GetPawn()) : LastKnownPosition);
+    FActorSpawnParameters Params;
+    Params.ObjectFlags = Params.ObjectFlags | RF_Transient;
+    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    ABuildingActor* Card = static_cast<ABuildingActor*>(World->SpawnActor(Class, &Transform, Params));
+    if (Card && !Card->IsPendingKill())
+    {
+        RebootCard = Card;
+        CardExpires = Now + 90.0f;
+        NextCardCheck = Now + 1.0f;
+        UE_LOG(LogAthenaBots, Log, TEXT("Chapter 1 reboot: %s dropped a squad card"), *BotName);
+    }
+#endif
+}
+
+void FCoreAthenaBotController::TickRebootCard(float Now)
+{
+#if WITH_SERVER_CODE
+    ABuildingActor* Card = RebootCard.Get();
+    if (!Card || Card->IsPendingKill())
+    {
+        CardExpires = 0.0f;
+        return;
+    }
+    NextCardCheck = Now + 0.2f;
+    if (Now >= CardExpires)
+    {
+        CardExpires = 0.0f;
+        RebootCard = nullptr;
+        Card->K2_DestroyActor();
+        return;
+    }
+    // A human walks up to a bot card. Only look at this squad, and trace only in pickup range.
+    for (AFortPlayerPawnAthena* Player : Manager->PlayerTeammatesOf(this))
+    {
+        if (CollectRebootCard(Player, Now))
+        {
+            break;
+        }
+    }
+#endif
+}
+
+bool FCoreAthenaBotController::CollectRebootCard(AFortPlayerPawnAthena* Collector, float Now)
+{
+#if WITH_SERVER_CODE
+    ABuildingActor* Card = RebootCard.Get();
+    AFortPlayerStateAthena* Owner = GetPlayerState();
+    if (!Card || !Owner || !Collector || Collector->bIsDying || !Owner->UniqueId.IsValid() || bCardCollected || IsInMatch())
+    {
+        return false;
+    }
+    const FVector From = LocationOf(Collector);
+    const FVector To = LocationOf(Card);
+    const float Distance = (From - To).Size();
+    if (Distance > 180.0f || !FCoreChapterOneCard::CanPickUp(Now, CardExpires, Distance, Collector->bIsDBNO, HasClearShot(Collector, From, To, Card)))
+    {
+        return false;
+    }
+    const FUniqueNetIdRepl& Id = Owner->UniqueId;
+    TArray<AFortPlayerControllerAthena*> Players = Manager->EliminatedPlayerTeammatesOf(this);
+    for (AFortPlayerPawnAthena* Player : Manager->PlayerTeammatesOf(this))
+    {
+        Players.Add(Cast<AFortPlayerControllerAthena>(reinterpret_cast<UObject*>(static_cast<AController*>(static_cast<APawn*>(Player)->Controller))));
+    }
+    for (AFortPlayerControllerAthena* Player : Players)
+    {
+        UAthenaResurrectionComponent* Component = Player ? static_cast<UAthenaResurrectionComponent*>(static_cast<UObject*>(Player->ResurrectionComponent)) : nullptr;
+        if (!Component)
+        {
+            continue;
+        }
+        TStructArray<FUniqueNetIdRepl>& Ids = Component->PlayerIdsForResurrection;
+        bool bPresent = false;
+        for (int32_t Index = 0; Index < Ids.Num(); ++Index)
+        {
+            bPresent |= Ids[Index].IsValid() && Ids[Index].ToString().Equals(Id.ToString());
+        }
+        if (!bPresent)
+        {
+            FUniqueNetIdRepl::StaticStruct()->CopyScriptStruct(&Ids.AddDefaulted(), &Id);
+            Player->ForceNetUpdate();
+        }
+        bCardCollected = true;
+    }
+    if (bCardCollected)
+    {
+        RebootCard = nullptr;
+        Card->K2_DestroyActor();
+        UE_LOG(LogAthenaBots, Log, TEXT("Chapter 1 reboot: collected %s's card"), *BotName);
+        return true;
+    }
+#endif
+    return false;
+}
+
+bool FCoreAthenaBotController::ReturnAtVan(ABuildingGameplayActorSpawnMachine* Van, float Now)
+{
+#if WITH_SERVER_CODE
+    UWorld* World = Van->GetWorld();
+    AFortGameStateAthena* GameState = World ? Cast<AFortGameStateAthena>(reinterpret_cast<UObject*>(World->GetGameState())) : nullptr;
+    AActor* Start = Van->ResurrectLocation;
+    AFortPlayerStateAthena* PlayerState = GetPlayerState();
+    if (!Start || !PlayerState || !FCoreChapterOneCard::CanReturn(!IsAlive(), bCardCollected, IsRespawnPending(),
+        GameState && GameState->GamePhase == EAthenaGamePhase::GetSafeZones()))
+    {
+        return false;
+    }
+    const FVector Where = LocationOf(Start);
+    const bool bInAir = Van->RebootPlayersInAir();
+    ClearInventory();
+    if (!SpawnPawnAt(Where, RandomRange(0.0f, 360.0f), bInAir))
+    {
+        UE_LOG(LogAthenaBots, Warning, TEXT("Chapter 1 reboot: failed to spawn %s"), *BotName);
+        return false;
+    }
+    bCardCollected = false;
+    CardExpires = 0.0f;
+    OnEndSpectating();
+    LastAttacker = nullptr;
+    Downer = nullptr;
+    DBNOStartedAt = 0.0f;
+    NextDeathCheck = 0.0f;
+    LastHealthShield = -1.0f;
+    LastHurtTime = -100.0f;
+    LastKnownPosition = DropTarget = Where;
+    State = bInAir ? ECoreAthenaBotState::Skydiving : ECoreAthenaBotState::Landed;
+    LandedTime = bInAir ? 0.0f : Now;
+    FallLowestZTime = 0.0f;
+    bLeavingVortex = bDiving = false;
+    HeldInAirCount = 0;
+    NextLogTime = Now + 3.0f;
+    PlayerState->bResurrectingNow = false;
+    PlayerState->RebootCounter = PlayerState->RebootCounter + 1;
+    ClearDeathInfo();
+    Van->OnPlayerPawnResurrected(reinterpret_cast<APawn*>(GetPawn()));
+    UE_LOG(LogAthenaBots, Log, TEXT("Chapter 1 reboot: %s returned at %s"), *BotName, *Van->GetName());
+    return true;
+#else
+    return false;
+#endif
+}
+
 bool FCoreAthenaBotController::RebootTeammate(float Now)
 {
 #if WITH_SERVER_CODE
@@ -14808,6 +14988,16 @@ bool FCoreAthenaBotController::RebootTeammate(float Now)
                 }
             }
         }
+        if (Manager->UseChapterOneDecisions())
+        {
+            for (FCoreAthenaBotController* Mate : Manager->RebootableTeammates(this))
+            {
+                if (ABuildingActor* Card = Mate->DroppedCard())
+                {
+                    Consider(Card, false, 30000.0f);
+                }
+            }
+        }
         // The van once no card is left to fetch.
         if (!Target && CollectedPlayer)
         {
@@ -14844,7 +15034,8 @@ bool FCoreAthenaBotController::RebootTeammate(float Now)
     const FVector TargetLocation = LocationOf(Target);
     const float Distance = Dist2D(TargetLocation, Location);
     // The van's sides are up to 3 m from its middle.
-    if (Distance > (bVan ? 400.0f : 200.0f) || FMath::Abs(TargetLocation.Z - Location.Z) > 250.0f)
+    const bool bBotCard = !bVan && Manager->UseChapterOneDecisions() && !static_cast<ABuildingGameplayActorSpawnChip*>(Target)->OwnerPlayerController;
+    if ((bBotCard && (TargetLocation - Location).Size() > 180.0f) || Distance > (bVan ? 400.0f : 200.0f) || FMath::Abs(TargetLocation.Z - Location.Z) > 250.0f)
     {
         RebootDoneAt = 0.0f;
         // Getting no closer for 20 s: given up, as GoForObjectivePickup does.
@@ -14878,8 +15069,21 @@ bool FCoreAthenaBotController::RebootTeammate(float Now)
     }
     RebootDoneAt = 0.0f;
     AFortPlayerControllerAthena* const Player = RebootPlayer.Get();
+    FCoreAthenaBotController* CardOwner = nullptr;
+    if (!bVan && Manager->UseChapterOneDecisions())
+    {
+        for (FCoreAthenaBotController* Mate : Manager->RebootableTeammates(this))
+        {
+            if (Mate->DroppedCard() == Target)
+            {
+                CardOwner = Mate;
+                break;
+            }
+        }
+    }
     const bool bDone = bVan ? Player && static_cast<ABuildingGameplayActorSpawnMachine*>(Target)->RebootByBot(reinterpret_cast<AFortPawn*>(Pawn), Player)
-        : Target->ServerOnAttemptInteract(reinterpret_cast<AFortPawn*>(Pawn), true);
+        : CardOwner ? CardOwner->CollectRebootCard(Pawn, Now)
+        : !bBotCard && Target->ServerOnAttemptInteract(reinterpret_cast<AFortPawn*>(Pawn), true);
     UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: %s %s%s"), *BotName, bVan ? L"starts a Reboot Van for its team" : L"picks up a teammate's Reboot Card", bDone ? L"" : L" (refused)");
     if (!bDone)
     {
@@ -17597,11 +17801,50 @@ void FCoreAthenaBotController::OnPossesedPawnDied(AFortPlayerStateAthena* Killer
         UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: %s respawns in %.0f s, the playlist brings its players back"), *BotName, Delay);
         return;
     }
+    if (World)
+    {
+        DropRebootCard(World->GetTimeSeconds());
+    }
     // Out of the match, it spectates the player who eliminated it, as an eliminated player does (CoreV2 #251). One
     // eliminated by a bot, the storm, a fall or anything else just leaves the match (CoreV2 #255).
     if (World && Manager->FindPlayerToSpectate(this, KillerState))
     {
         OnBeginSpectating(KillerState, World->GetTimeSeconds());
+    }
+#endif
+}
+
+void FCoreAthenaBotController::ClearDeathInfo()
+{
+#if WITH_SERVER_CODE
+    AFortPlayerStateAthena* PlayerState = GetPlayerState();
+    // Alive again to the clients (IsDead reads DeathInfo's bInitialized, which the death set): the death info cleared,
+    // as AFortPlayerControllerAthena::RespawnPlayerAfterDeath (4.2 0xA57AD0) clears a player's once they are back. Every
+    // change of DeathInfo replicates as OnRep_DeathInfo, which adds a kill feed line whenever its FinisherOrDowner is set
+    // (5.10 0xC492D0 checks nothing else): with only bInitialized cleared, the respawn wrote the bot's elimination to the
+    // kill feed a second time (CoreV2 #374).
+    if (PlayerState && AFortPlayerStateAthena::HasEliminator())
+    {
+        FDeathInfo& DeathInfo = PlayerState->DeathInfo;
+        DeathInfo.FinisherOrDowner = nullptr;
+        if (FDeathInfo::HasDowner())
+        {
+            DeathInfo.Downer = nullptr;
+        }
+        DeathInfo.bDBNO = false;
+        if (FDeathInfo::HasDistance())
+        {
+            DeathInfo.Distance = 0.0f;
+        }
+        if (FDeathInfo::HasDeathLocation())
+        {
+            DeathInfo.DeathLocation = FVector(0.0f, 0.0f, 0.0f);
+        }
+        if (FDeathInfo::HasInitialized())
+        {
+            DeathInfo.bInitialized = false;
+        }
+        PlayerState->ForceNetUpdate();
     }
 #endif
 }
@@ -17752,34 +17995,7 @@ void FCoreAthenaBotController::RespawnPlayerAfterDeath(float Now)
         return;
     }
     RespawnTime = -1.0f;
-    // Alive again to the clients (IsDead reads DeathInfo's bInitialized, which the death set): the death info cleared,
-    // as AFortPlayerControllerAthena::RespawnPlayerAfterDeath (4.2 0xA57AD0) clears a player's once they are back. Every
-    // change of DeathInfo replicates as OnRep_DeathInfo, which adds a kill feed line whenever its FinisherOrDowner is set
-    // (5.10 0xC492D0 checks nothing else): with only bInitialized cleared, the respawn wrote the bot's elimination to the
-    // kill feed a second time (CoreV2 #374).
-    if (PlayerState && AFortPlayerStateAthena::HasEliminator())
-    {
-        FDeathInfo& DeathInfo = PlayerState->DeathInfo;
-        DeathInfo.FinisherOrDowner = nullptr;
-        if (FDeathInfo::HasDowner())
-        {
-            DeathInfo.Downer = nullptr;
-        }
-        DeathInfo.bDBNO = false;
-        if (FDeathInfo::HasDistance())
-        {
-            DeathInfo.Distance = 0.0f;
-        }
-        if (FDeathInfo::HasDeathLocation())
-        {
-            DeathInfo.DeathLocation = FVector(0.0f, 0.0f, 0.0f);
-        }
-        if (FDeathInfo::HasInitialized())
-        {
-            DeathInfo.bInitialized = false;
-        }
-        PlayerState->ForceNetUpdate();
-    }
+    ClearDeathInfo();
     State = ECoreAthenaBotState::Skydiving;
     LandedTime = 0.0f;
     FallLowestZTime = 0.0f;
