@@ -1508,6 +1508,7 @@ private:
     TWeakObjectPtr<AFortPlayerPawnAthena> ReviveInteractionPawn;
     // The bot's pawn shows the revive's interaction animation (AFortPlayerPawn::StartItemInteractionAbility), which
     // EndReviveInteraction stops.
+    float RetryReviveAnimationAt = 0.0f;
     bool bReviveInteractionAbility = false;
     int32_t Revives = 0;
     int32_t TimesDowned = 0;
@@ -1780,6 +1781,7 @@ private:
     // Whether the pawn was moving last frame (a pawn that starts moving is sent to clients at once).
     bool bWasMoving = false;
     bool bEmoting = false;
+    float NextDanceGrant = 0.0f;
     bool bDanceStunned = false;
     float LastTargetInSightTime = -100.0f;
     // LastTargetInSightTime, without what the bot only heard.

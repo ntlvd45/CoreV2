@@ -2263,11 +2263,22 @@ static UClass* PlayerAbilityClass(const wchar_t* Name, bool bChapterOne)
     return nullptr;
 }
 
-static UClass* DanceStunAbilityClass(bool bChapterOne)
+static UClass* DanceStunAbilityClass(bool bChapterOne, bool bResolveLoaded = false)
 {
     if (bChapterOne)
     {
         static UClass* ChapterOne = PlayerAbilityClass(L"DanceGrenade_Stun", true);
+        // Some builds load the grenade's class outside both player sets. Retry a miss
+        // on spawn or the slow refresh, never search the object table on each tick.
+        if (!ChapterOne && bResolveLoaded)
+        {
+            UClass* Loaded = FindObject<UClass>(ANY_PACKAGE, L"GA_DanceGrenade_Stun_C");
+            if (Loaded && Loaded->IsChildOf(UGameplayAbility::StaticClass()))
+            {
+                ChapterOne = KeepLoaded(Loaded);
+                UE_LOG(LogAthenaBots, Log, TEXT("Chapter 1 bot abilities: found loaded dance stun outside player sets"));
+            }
+        }
         return ChapterOne;
     }
     static UClass* Found = PlayerAbilityClass(L"DanceGrenade_Stun", false);
@@ -2312,6 +2323,10 @@ static void GivePlayerAbilities(UAbilitySystemComponent* AbilitySystem, bool bCh
     for (UClass* AbilityClass : PlayerAbilityClasses(bChapterOne))
     {
         GiveAbility(AbilitySystem, AbilityClass);
+    }
+    if (bChapterOne)
+    {
+        GiveAbility(AbilitySystem, DanceStunAbilityClass(true, true));
     }
     static int32_t LoggedReactions = 0;
     if (bChapterOne && AbilitySystem && LoggedReactions < 2)
@@ -3040,6 +3055,7 @@ bool FCoreAthenaBotController::SpawnPawnAt(const FVector& Location, float Yaw, b
     bWasMoving = false;
     bEmoting = false;
     bDanceStunned = false;
+    NextDanceGrant = LastTickTime + 2.0f + static_cast<float>(BotIndex % 10) * 0.2f;
     // Path following moves the pawn with acceleration, as a player's input does (UNavMovementComponent::
     // bUseAccelerationForPaths, off by default: UPathFollowingComponent then calls RequestDirectMove, which sets the
     // velocity and leaves the movement's Acceleration at 0). Clients animate another player's pawn from the acceleration
@@ -4113,6 +4129,13 @@ void FCoreAthenaBotController::Tick(float Now, float DeltaSeconds)
         OnRevived();
     }
     // A boogie bomb's dance: the bot neither moves nor shoots until it ends (the ability's own effect stops the pawn).
+    if (Manager->UseChapterOneDecisions() && NextDanceGrant >= 0.0f && Now >= NextDanceGrant)
+    {
+        UAbilitySystemComponent* System = static_cast<UAbilitySystemComponent*>(Pawn->AbilitySystemComponent);
+        UClass* Dance = DanceStunAbilityClass(true, true);
+        GiveAbility(System, Dance);
+        NextDanceGrant = System && Dance && System->FindAbilitySpecFromClass(Dance) ? -1.0f : Now + 5.0f;
+    }
     if (const bool bStunned = IsDanceStunned(); bStunned || bDanceStunned)
     {
         if (bStunned != bDanceStunned)
@@ -11523,6 +11546,13 @@ void FCoreAthenaBotController::EquipPickaxe()
     StopFiring();
     CancelReload();
     EquippedWeapon = TimedStep(*this, L"equip", PickaxeWeapon, [&] { return Pawn->EquipWeaponDefinition(PickaxeWeapon, PickaxeItemGuid()); });
+    // Publish equip before the first swing. Two plays in one replication frame
+    // can flip ForcePlayBit twice, making the new montage invisible to observers.
+    if (EquippedWeapon.Get() && Manager->UseChapterOneDecisions())
+    {
+        NextHarvestSwing = FMath::Max(NextHarvestSwing, LastTickTime + 0.18f);
+        Pawn->ForceNetUpdate();
+    }
     bPickaxeEquipped = true;
     EquippedIndex = -1;
 #endif
@@ -11638,8 +11668,13 @@ void FCoreAthenaBotController::PlayFireMontage()
         if (PlayReplicatedMontage(FireMontage.Montage, FireMontage.PlayRate))
         {
             EndMontageAfterSection(FireMontage.Montage);
+            return;
         }
-        return;
+        if (!bPickaxeEquipped || !Manager->UseChapterOneDecisions())
+        {
+            return;
+        }
+        // A failed melee ability montage can still have an animation on the equipped weapon.
     }
     // A gun's fire ability (GA_Ranged_GenericDamage) has no montage: a player's shot shows on the pawn through the
     // gun's own fire animation (AFortWeaponRanged::FireAnimation, FireDownsightsAnimation while aiming), the pawn's
@@ -11654,7 +11689,10 @@ void FCoreAthenaBotController::PlayFireMontage()
     }
     if (GunMontage)
     {
-        PlayReplicatedMontage(GunMontage, 1.0f);
+        if (PlayReplicatedMontage(GunMontage, 1.0f) && bPickaxeEquipped && Manager->UseChapterOneDecisions())
+        {
+            EndMontageAfterSection(GunMontage);
+        }
     }
 #endif
 }
@@ -15497,6 +15535,15 @@ bool FCoreAthenaBotController::ReviveTeammate(float Now)
     }
     if (Now < ReviveDoneAt)
     {
+        // The equip/reload tag may still have blocked the first activation. Retry only
+        // the search animation, never the DBNO stacking event or the revive timer.
+        if (!bReviveInteractionAbility && RetryReviveAnimationAt > 0.0f && Now >= RetryReviveAnimationAt
+            && ReviveDoneAt - Now > 0.5f && ReviveInteractionPawn.Get() == Downed)
+        {
+            RetryReviveAnimationAt = 0.0f;
+            bReviveInteractionAbility = Pawn->StartItemInteractionAbility();
+            Pawn->ForceNetUpdate();
+        }
         return true;
     }
     ReviveTarget = nullptr;
@@ -15616,6 +15663,10 @@ void FCoreAthenaBotController::BeginReviveInteraction(AFortPlayerPawnAthena* Dow
     // The ability system refuses the activation while the pawn's ability tags are blocked (seen on 5.40 as
     // Activate.Failed.Tags.Blocked), as it would a player's: the revive then goes on without the animation.
     const FString MontageBefore = DescribeReplicatedMontage(Pawn);
+    if (Manager->UseChapterOneDecisions())
+    {
+        RetryReviveAnimationAt = LastTickTime + 0.35f;
+    }
     bReviveInteractionAbility = Pawn->StartItemInteractionAbility();
     static int32_t Logged = 0;
     if (Logged++ < 8)
@@ -15631,6 +15682,11 @@ void FCoreAthenaBotController::BeginReviveInteraction(AFortPlayerPawnAthena* Dow
     }
     CallVirtual<void>(reinterpret_cast<AFortPlayerControllerAthena*>(Default), Index, Downed);
     ReviveInteractionPawn = Downed;
+    if (Manager->UseChapterOneDecisions())
+    {
+        Pawn->ForceNetUpdate();
+        Downed->ForceNetUpdate();
+    }
 #endif
 }
 
@@ -15639,6 +15695,7 @@ void FCoreAthenaBotController::EndReviveInteraction()
 #if WITH_SERVER_CODE
     // The interaction let go of or completed: the controller's long-interaction end (5.40 0x11A80B0) ends the pawn's
     // animation, AFortPlayerPawn::StopItemInteractionAbility, which cancels the search ability and stops its montage.
+    RetryReviveAnimationAt = 0.0f;
     if (bReviveInteractionAbility)
     {
         bReviveInteractionAbility = false;
