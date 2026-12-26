@@ -9,13 +9,13 @@ struct FCoreChapterOneTactics
     enum class EMove : uint8_t { Fight, Support, Close, OpenDistance, ChangeAngle };
 
     static constexpr EMove Choose(float Skill, float Health, float Distance, float Ideal, float VisibleFor,
-        bool bCloseGun, bool bFullBurst, bool bOpening, bool bHurt, bool bPartnerMoving, bool bCanStep, int32_t Index)
+        bool bCloseGun, bool bFullBurst, bool bOpening, bool bHurt, bool bPartnerMoving, bool bCanStep, int32_t Index, EMove Blocked = EMove::Fight)
     {
         EMove Best = EMove::Fight;
         int32_t Score = 50;
         auto Consider = [&](EMove Move, int32_t Value)
         {
-            if (Value > Score)
+            if (Move != Blocked && Value > Score)
             {
                 Best = Move;
                 Score = Value;
@@ -39,8 +39,11 @@ struct FCoreChapterOneTactics
         }
         Consider(EMove::OpenDistance, 5 + (bCrowded ? 30 : 0) + (bWeak ? 25 : 0) + (bHurt ? 25 : 0)
             + (bFullBurst ? 0 : 14) - (bCloseGun ? 12 : 0));
+        // A hit favours pushing while the route is open. If both diagonals failed,
+        // favour a lateral shot instead of trying to run through the same obstruction.
+        const int32_t AngleBonus = Blocked == EMove::Close ? 30 : bOpening ? -12 : 0;
         Consider(EMove::ChangeAngle, 14 + Confidence + (VisibleFor > 2.5f ? 23 : 0)
-            + (bHurt ? 15 : 0) - (bOpening ? 12 : 0) - (bFullBurst ? 0 : 10));
+            + (bHurt ? 15 : 0) + AngleBonus - (bFullBurst ? 0 : 10));
         return Best;
     }
 };
@@ -313,6 +316,18 @@ struct FCoreChapterOneRoute
 
 struct FCoreChapterOneBotDecisions
 {
+    // A headless server has no reliable client render time. Allow for a third-person
+    // camera and a turn between updates, even when a wall blocks the pawn's view.
+    static constexpr bool TeleportVisible(float Distance, float ForwardDistance)
+    {
+        return Distance <= 5000.0f || (Distance <= 18000.0f && ForwardDistance >= Distance * 0.258819f);
+    }
+
+    static constexpr bool TeleportRange(float Distance)
+    {
+        return Distance >= 900.0f && Distance <= 3500.0f;
+    }
+
     static constexpr bool Enabled(uint32_t Changelist, bool bBattleRoyale, bool bCreative, bool bClassic)
     {
         // First BR build (1.7.2) through Season X (10.40). Missing CLs keep the default behaviour.

@@ -7,6 +7,13 @@ using Rules = FCoreChapterOneBotDecisions;
 
 static void TestPositioning()
 {
+    static_assert(Rules::TeleportVisible(5000, -5000));
+    static_assert(!Rules::TeleportVisible(5001, -5001));
+    static_assert(Rules::TeleportVisible(18000, 5000));
+    static_assert(!Rules::TeleportVisible(18001, 18001));
+    static_assert(!Rules::TeleportVisible(12000, 2500));
+    static_assert(!Rules::TeleportRange(899) && Rules::TeleportRange(900));
+    static_assert(Rules::TeleportRange(3500) && !Rules::TeleportRange(3501));
     using Defense = FCoreChapterOneDefense;
     using Shape = Defense::EShape;
     static_assert(Defense::Choose(70, 1200, 0, false, false, 1, 0.6f, 0.2f) == Shape::Wall);
@@ -33,6 +40,9 @@ static void TestPositioning()
     static_assert(Tactics::Choose(2200, 120, 1800, 1800, 3, false, true, false, false, false, true, 2) == Action::ChangeAngle);
     static_assert(Tactics::Choose(2200, 120, 1800, 1800, 3, false, true, false, false, false, false, 2) == Action::Fight);
     static_assert(Tactics::Choose(500, 120, 1800, 1800, 1, true, true, true, false, false, true, 2) == Action::Fight);
+    static_assert(Tactics::Choose(2200, 120, 1800, 1800, 2, true, true, true, false, false, true, 0, Action::Close) == Action::ChangeAngle);
+    static_assert(Tactics::Choose(2200, 120, 1800, 1800, 2, true, true, true, false, true, true, 0, Action::Close) == Action::Support);
+    static_assert(Tactics::Choose(2200, 120, 1800, 1800, 2, true, true, true, false, false, false, 0, Action::Close) == Action::Fight);
     using Move = FCoreChapterOnePosition;
     static_assert(Move::TurnPitch(0, 60, 0.5f, true) == 24);
     static_assert(Move::TurnPitch(0, -60, 0.1f, true) == -24);

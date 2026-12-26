@@ -826,6 +826,8 @@ private:
     // 8.30's _RangeAttack and _ManageWeapon, 21.40's _MeleeAttack.
     bool RangeAttack(float Now);
     bool CanStepTo(const FVector& From, const FVector& To, float Now) const;
+    bool BeginCoverPeek(float Now, AFortPlayerPawnAthena* Pawn, AFortPawn* Enemy);
+    bool TickCoverPeek(float Now, AFortPlayerPawnAthena* Pawn, AFortPawn* Enemy, const FVector& Here, const FVector& Threat);
     bool SeekCombatCover(float Now, AFortPawn* Enemy, const FVector& Here, const FVector& Threat);
     bool PlanCombatStep(float Now, AFortPawn* Enemy, bool bPartnerMoving);
     bool MoveCombatStep(float Now, AFortPawn* Enemy, const FVector& Here);
@@ -1342,6 +1344,10 @@ private:
     FVector CombatStepGoal;
     float CombatStepUntil = 0.0f;
     float NextCombatStep = 0.0f;
+    FCoreChapterOneTactics::EMove BlockedStep = FCoreChapterOneTactics::EMove::Fight;
+    float BlockedStepUntil = 0.0f;
+    FVector BlockedStepFrom;
+    FVector BlockedStepTo;
     float StepStarted = 0.0f;
     float StepProgress = 0.0f;
     float StepRemaining = 0.0f;
@@ -1355,6 +1361,10 @@ private:
     float FlankRemaining = 0.0f;
     // Moving to existing cover is separate from holding it (CoverEndTime).
     TWeakObjectPtr<AFortPawn> CoverThreat;
+    FVector PeekGoal;
+    float PeekStarted = 0.0f;
+    float PeekUntil = 0.0f;
+    float NextCoverPeek = 0.0f;
     FVector CoverGoal;
     float CoverMoveUntil = 0.0f;
     float CoverWaitUntil = 0.0f;
@@ -1622,6 +1632,7 @@ private:
     int32_t UnstuckAttempts = 0;
     const wchar_t* LastStuckReason = L"";
     int32_t TeleportPoint = -1;
+    float TeleportClearSince = -1.0f;
     float TeleportAngle = 0.0f;
     bool bTeleportOnNavMesh = false;
     float NextTeleportSearch = 0.0f;
@@ -1630,6 +1641,13 @@ private:
     // Its unstick builds: none before NextUnstickBuildTime, and at most a few in a minute (from UnstickBuildWindowStart).
     float NextAccessRampProbe = 0.0f;
     float NextUnstickBuildTime = 0.0f;
+    FVector AccessRampGoal;
+    FVector AccessRampCell;
+    int32_t AccessRampAxis = -1;
+    float AccessRampCheck = 0.0f;
+    float AccessRampStartZ = 0.0f;
+    float AccessRampRetry = 0.0f;
+    void FailAccessRamp(float Now);
     float NextGapProbe = 0.0f;
     float UnstickBuildWindowStart = -100.0f;
     int32_t UnstickBuildsInWindow = 0;

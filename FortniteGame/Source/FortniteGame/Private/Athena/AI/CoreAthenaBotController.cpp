@@ -2841,6 +2841,9 @@ bool FCoreAthenaBotController::SpawnPawnAt(const FVector& Location, float Yaw, b
     bPathFollowing = false;
     bRegisteredInvoker = false;
     bLoggedMovement = false;
+    PeekUntil = NextCoverPeek = 0.0f;
+    AccessRampCheck = AccessRampRetry = 0.0f;
+    TeleportClearSince = -1.0f;
     CoverMoveUntil = CoverWaitUntil = NextCoverSearch = 0.0f;
     CoverThreat = nullptr;
     FlankUntil = FlankReservedUntil = NextFlankTime = 0.0f;
@@ -5071,6 +5074,7 @@ void FCoreAthenaBotController::UpdateCurrentTarget(float Now)
         // Reacquiring an opponent starts a fresh exchange. An old hit is no reason to rush them.
         LastOpeningHitTime = -100.0f;
         TargetVisibleSince = Now;
+        BlockedStepUntil = 0.0f;
     }
     bHasVisualLineOfSightOnTarget = bInSight;
     if (NewTarget && bInSight)
@@ -5095,9 +5099,18 @@ void FCoreAthenaBotController::UpdateCurrentTarget(float Now)
         StopMoving();
     }
     const bool bWasFlanking = FlankUntil > 0.0f;
+    if (bTeammateDown)
+    {
+        NextCoverPeek = FMath::Max(NextCoverPeek, Now + 0.5f);
+    }
+    if (PeekUntil > 0.0f && (bTeammateDown || !NewTarget || NewTarget != CoverThreat.Get()))
+    {
+        PeekUntil = 0.0f;
+        StopMoving();
+    }
     const bool bWasStepping = CombatStepUntil > 0.0f;
     SupportUntil = 0.0f;
-    const bool bEngaged = bRememberSight && bInSight && !bTeammateDown && Now >= CoverMoveUntil && State == ECoreAthenaBotState::Landed;
+    const bool bEngaged = bRememberSight && bInSight && !bTeammateDown && PeekUntil <= 0.0f && Now >= CoverMoveUntil && State == ECoreAthenaBotState::Landed;
     if (bEngaged && Now >= FlankUntil && PlanCombatStep(Now, NewTarget, SquadBots.Num() > 0 && ShouldCoverAdvance(Now, NewTarget, SquadBots)))
     {
         FlankUntil = 0.0f;
@@ -7221,9 +7234,11 @@ bool FCoreAthenaBotController::PlanCombatStep(float Now, AFortPawn* Enemy, bool 
     const bool bCanStep = Now >= NextCombatStep && Distance <= 3600.0f && FMath::Abs(There.Z - Here.Z) <= 250.0f
         && (bShotgun || bSMG || Gun.Type == ECoreAthenaBotWeaponType::AssaultRifle);
     using EMove = FCoreChapterOneTactics::EMove;
+    const bool bSameApproach = Now < BlockedStepUntil && (Here - BlockedStepFrom).Size() < 150.0f
+        && (There - BlockedStepTo).Size() < 400.0f;
     const EMove Choice = FCoreChapterOneTactics::Choose(AIBotSkills.SkillLevel, Pawn->GetHealth() + Pawn->GetShield(),
         Distance, Gun.IdealAttackRange, Now - TargetVisibleSince, bShotgun || bSMG, Gun.LoadedAmmo >= (bShotgun ? 2 : 6),
-        ShotAtTarget.Get() == Enemy && Now - LastOpeningHitTime <= 2.5f, Now - LastHurtTime < 2.0f, bPartnerMoving, bCanStep, BotIndex);
+        ShotAtTarget.Get() == Enemy && Now - LastOpeningHitTime <= 2.5f, Now - LastHurtTime < 2.0f, bPartnerMoving, bCanStep, BotIndex, bSameApproach ? BlockedStep : EMove::Fight);
     if (Choice == EMove::Support)
     {
         SupportUntil = Now + 0.6f;
@@ -7258,8 +7273,23 @@ bool FCoreAthenaBotController::PlanCombatStep(float Now, AFortPawn* Enemy, bool 
         StepRemaining = Dist2D(Here, Spot);
         NextCombatStep = Now + RandomRange(3.0f, 5.0f);
         bStepForward = Choice == EMove::Close;
+        BlockedStepUntil = 0.0f;
         StopMoving();
         return true;
+    }
+    // Re-score on a later perception update, keeping the two-probe limit. If
+    // the alternative fails as well, give both routes time to clear.
+    if (!bSameApproach)
+    {
+        BlockedStep = Choice;
+        BlockedStepFrom = Here;
+        BlockedStepTo = There;
+        BlockedStepUntil = Now + 2.5f;
+        NextCombatStep = Now + 0.45f;
+    }
+    else
+    {
+        NextCombatStep = BlockedStepUntil;
     }
 #endif
     return false;
@@ -7628,7 +7658,8 @@ bool FCoreAthenaBotController::RangeAttack(float Now)
         }
     }
     const bool bToCover = bArmed && bCanFire && State == ECoreAthenaBotState::Landed && Manager->UseChapterOneDecisions()
-        && SeekCombatCover(Now, Target, Location, TargetLocation);
+        && ((PeekUntil > 0.0f && TickCoverPeek(Now, Pawn, Target, Location, TargetLocation))
+            || SeekCombatCover(Now, Target, Location, TargetLocation));
     if ((bToCover && !bHasVisualLineOfSightOnTarget)
         || (Now < CoverWaitUntil && bHasVisualLineOfSightOnTarget && Target == CoverThreat.Get() && !bHeadingForSafeZone))
     {
@@ -7815,7 +7846,7 @@ bool FCoreAthenaBotController::RangeAttack(float Now)
     // With the storm closing in (ShouldHeadForSafeZone), it fights on the way: it keeps heading in, shooting, instead
     // of standing (or chasing) in the storm (CoreV2 #233).
     const bool bRunningIn = bHeadingForSafeZone && Storm(Now);
-    if (!bRunningIn && bArmed && StartThrow(Now, Target, Distance))
+    if (!bRunningIn && bArmed && !bToCover && StartThrow(Now, Target, Distance))
     {
         return true;
     }
@@ -12246,6 +12277,19 @@ bool FCoreAthenaBotController::FreeItself(float Now, const wchar_t* Why)
 #endif
 }
 
+void FCoreAthenaBotController::FailAccessRamp(float Now)
+{
+    AccessRampCheck = 0.0f;
+    AccessRampRetry = Now + 12.0f;
+    // Backing up to the ramp changed MoveGoal. Retry the original interaction from
+    // a side landing on the next path request, without a second search this tick.
+    FloorDestination = AccessRampGoal;
+    FloorRoute = {};
+    FloorRoute.Failed(Now);
+    PathFailedUntil = NextPathRequest = 0.0f;
+    bHasSteerTarget = false;
+}
+
 bool FCoreAthenaBotController::TryAccessRamp(float Now, const FVector& Location, const FVector& Destination)
 {
 #if WITH_SERVER_CODE
@@ -12626,6 +12670,89 @@ bool FCoreAthenaBotController::DefensiveBuilding(float Now, AFortPawn* Threat, c
 #endif
 }
 
+// Peek only from cover that actually blocks the last observed angle. A sound alone
+// cannot justify exposing the bot. Both probes stay on this floor.
+bool FCoreAthenaBotController::BeginCoverPeek(float Now, AFortPlayerPawnAthena* Pawn, AFortPawn* Enemy)
+{
+#if WITH_SERVER_CODE
+    if (!Enemy || Enemy != LastSeenTarget.Get() || Enemy->bIsDBNO || bHasVisualLineOfSightOnTarget || IsReviving()
+        || HealingItem || Now < NextCoverPeek || Now < ClimbEndTime || Now < CoverWaitUntil || Now < CoverMoveUntil
+        || Now + 1.0f >= CoverEndTime || Now - LastHurtTime < 1.2f || Now - LastBuildTime < 0.6f
+        || Now - LastTargetSensedTime > 3.5f || AIBotSkills.SkillLevel < 1200.0f || Pawn->GetHealth() + Pawn->GetShield() < 85.0f
+        || bPickaxeEquipped || EquippedIndex < 0 || EquippedIndex >= WeaponList.Num() || WeaponList[EquippedIndex].LoadedAmmo <= 0)
+    {
+        return false;
+    }
+    NextCoverPeek = Now + 3.5f;
+    const FVector Here = LocationOf(Pawn);
+    const FVector Head(0.0f, 0.0f, 60.0f);
+    const FVector Eye = LastSeenTargetLocation + Head;
+    const float Distance = (LastSeenTargetLocation - Here).Size();
+    if (Distance < 1000.0f || Distance > WeaponList[EquippedIndex].MaxAttackRange || !IsBlocked(Pawn, Here + Head, Eye))
+    {
+        return false;
+    }
+    const FVector Forward = Direction2D(Here, LastSeenTargetLocation);
+    const FVector Side(-Forward.Y, Forward.X, 0.0f);
+    const float First = StrafeSign < 0.0f ? -1.0f : 1.0f;
+    for (float Sign : { First, -First })
+    {
+        const FVector Spot = Here + Side * (Sign * 320.0f);
+        if (!HasClearShot(Pawn, Spot + Head, Eye, Enemy) || !CanStepTo(Here, Spot, Now))
+        {
+            continue;
+        }
+        CoverThreat = Enemy;
+        CoverGoal = Here;
+        PeekGoal = Spot;
+        PeekStarted = Now;
+        PeekUntil = Now + 1.4f;
+        MoveTowards(Spot, Now, 50.0f);
+        return true;
+    }
+#endif
+    return false;
+}
+
+bool FCoreAthenaBotController::TickCoverPeek(float Now, AFortPlayerPawnAthena* Pawn, AFortPawn* Enemy, const FVector& Here, const FVector& Threat)
+{
+#if WITH_SERVER_CODE
+    if (Enemy != CoverThreat.Get() || Enemy->bIsDBNO || bHeadingForSafeZone || IsReviving() || HealingItem || Now < ClimbEndTime
+        || BuildQueue.Descriptors.Num() > 0 || Now - PeekStarted > 2.0f)
+    {
+        PeekUntil = 0.0f;
+        StopMoving();
+        return false;
+    }
+    if (Now < PeekUntil && LastHurtTime < PeekStarted && ReloadIndex < 0 && !bPickaxeEquipped
+        && EquippedIndex >= 0 && EquippedIndex < WeaponList.Num() && WeaponList[EquippedIndex].LoadedAmmo > 0)
+    {
+        if (bHasVisualLineOfSightOnTarget || Dist2D(Here, PeekGoal) < 70.0f)
+        {
+            StopMoving();
+        }
+        else
+        {
+            MoveTowards(PeekGoal, Now, 50.0f);
+        }
+        return true;
+    }
+
+    // The enemy can move around the wall or destroy it. Reuse the normal cover
+    // run only if the return leg and the old hiding place are still good.
+    PeekUntil = 0.0f;
+    StopMoving();
+    const FVector Head(0.0f, 0.0f, 60.0f);
+    if (Dist2D(Here, CoverGoal) > 90.0f && IsBlocked(Pawn, CoverGoal + Head, Threat + Head) && CanStepTo(Here, CoverGoal, Now))
+    {
+        CoverProgress = Now;
+        CoverRemaining = Dist2D(Here, CoverGoal);
+        CoverMoveUntil = Now + 1.5f;
+    }
+#endif
+    return false;
+}
+
 bool FCoreAthenaBotController::HoldCover(float Now)
 {
 #if WITH_SERVER_CODE
@@ -12666,6 +12793,11 @@ bool FCoreAthenaBotController::HoldCover(float Now)
         {
             StartReload(Now);
         }
+    }
+    if (ReloadIndex < 0 && Manager->UseChapterOneDecisions() && State == ECoreAthenaBotState::Landed
+        && BeginCoverPeek(Now, Pawn, CurrentTarget.Get()))
+    {
+        return true;
     }
     if (ReloadIndex >= 0 || !ClimbRamp(Now))
     {
@@ -12892,6 +13024,18 @@ bool FCoreAthenaBotController::ClimbRamp(float Now)
     const FVector Side = FromMiddle - Forward * (FromMiddle | Forward);
     const bool bBridge = ClimbBridgeLength > 0.0f;
     const float Length = bBridge ? ClimbBridgeLength : static_cast<float>(ClimbCells) * BuildingCellSize;
+    // Access ramps also use the bridge run-out. Crossing the cell underneath
+    // the stair is not a successful climb.
+    if (AccessRampCheck > 0.0f && bBridge && (Now >= AccessRampCheck || Along >= Length))
+    {
+        AccessRampCheck = 0.0f;
+        if (Location.Z - AccessRampStartZ < BuildingLevelHeight * 0.25f)
+        {
+            FailAccessRamp(Now);
+            ClimbBridgeLength = ClimbEndTime = 0.0f;
+            return false;
+        }
+    }
     // Over the bridge: on with where it was going.
     if (bBridge && Along >= Length)
     {
@@ -12990,7 +13134,8 @@ bool FCoreAthenaBotController::Bunker(float Now, AFortPawn* Threat, bool bUnknow
         // StartBuildingQueue preserves descriptor order and only keeps affordable, clear pieces.
         // Don't spend the bleed timer on a side wall if the front one was refused.
         const bool bFront = BuildQueue.Descriptors[0].BuildingType == ECoreOrientedConstructionBuildingType::WallForward;
-        if (!FCoreChapterOneReviveApproach::UsePartialCover(Walls, bRescue, bFront, LastSeenTarget.Get() ? Now - LastTargetInSightTime : -1.0f))
+        if (!(bOpen && bFront && !bRescue)
+            && !FCoreChapterOneReviveApproach::UsePartialCover(Walls, bRescue, bFront, LastSeenTarget.Get() ? Now - LastTargetInSightTime : -1.0f))
         {
             ClearBuildingQueue();
             return false;
@@ -12999,7 +13144,7 @@ bool FCoreAthenaBotController::Bunker(float Now, AFortPawn* Threat, bool bUnknow
         {
             BuildQueue.Descriptors.RemoveAt(BuildQueue.Descriptors.Num() - 1);
         }
-        BuildQueue.Reason = L"a wall to revive behind";
+        BuildQueue.Reason = bRescue ? L"a wall to revive behind" : L"a wall to hide behind";
     }
     BuildQueue.ReviveCoverUntil = ReviveCoverUntil;
     NextBunkerTime = Now + Skills.BunkerCooldownDuration;
@@ -13058,6 +13203,19 @@ bool FCoreAthenaBotController::StartBuildingQueue(float Now, const FVector& Towa
     Queue.BaseZ = CellMin.Z;
     const FVector Way = Direction2D(Location, Towards);
     Queue.Forward = FMath::Abs(Way.X) >= FMath::Abs(Way.Y) ? (Way.X >= 0.0f ? 0 : 2) : (Way.Y >= 0.0f ? 1 : 3);
+    const bool bAccessRamp = bToUnstick && Manager->UseChapterOneDecisions()
+        && Descriptors[0].BuildingType == ECoreOrientedConstructionBuildingType::RampForward;
+    if (bAccessRamp)
+    {
+        if (Now < AccessRampRetry && AccessRampAxis == Queue.Forward && (AccessRampCell - CellMin).Size() < BuildingCellSize * 0.5f)
+        {
+            return false;
+        }
+        AccessRampCell = CellMin;
+        AccessRampGoal = MoveGoal;
+        AccessRampAxis = Queue.Forward;
+        AccessRampRetry = 0.0f;
+    }
     Queue.MaterialKind = Kind;
     Queue.InitialBuildDelay = InitialDelay;
     Queue.SamePieceBuildDelay = SameDelay;
@@ -13067,11 +13225,41 @@ bool FCoreAthenaBotController::StartBuildingQueue(float Now, const FVector& Towa
     Queue.Reason = Reason;
     Queue.bToUnstick = bToUnstick;
     Queue.bClimb = bClimb;
+    // Leaving the rear unbuilt isn't an exit if the cell backs onto a house or a drop.
+    // Probe only defensive layouts. Prefer keeping the first (threat-side) wall.
+    int32_t ExitSide = 0;
+    if (Manager->UseChapterOneDecisions() && !bToUnstick && Descriptors.Num() >= 2
+        && Descriptors[0].BuildingType == ECoreOrientedConstructionBuildingType::WallForward
+        && (Descriptors[1].BuildingType == ECoreOrientedConstructionBuildingType::WallLeft
+            || Descriptors[1].BuildingType == ECoreOrientedConstructionBuildingType::WallRight))
+    {
+        const auto CanLeave = [&](int32_t Side)
+        {
+            int32_t X = 0;
+            int32_t Y = 0;
+            GridAxis(Queue.Forward + Side, X, Y);
+            const float Beyond = BuildingCellSize * 0.5f + 2.0f * BotWallClearance;
+            const FVector Outside(Queue.CellMinX + BuildingCellSize * 0.5f + X * Beyond,
+                Queue.CellMinY + BuildingCellSize * 0.5f + Y * Beyond, Location.Z);
+            return CanStepTo(Location, Outside, Now);
+        };
+        if (!CanLeave(2))
+        {
+            const int32_t First = PieceAxisOffset(Descriptors[1].BuildingType);
+            const int32_t Opposite = (First + 2) % 4;
+            ExitSide = CanLeave(Opposite) ? Opposite : CanLeave(First) ? First : 2;
+        }
+    }
     // The pieces whose place is clear now, as many as it can pay for (the placement reads the queue's frame).
     BuildQueue = MoveTemp(Queue);
     TArray<FCoreAthenaBotBuildDescriptor> Clear;
     for (const FCoreAthenaBotBuildDescriptor& Descriptor : Descriptors)
     {
+        if (ExitSide != 0 && (ExitSide == 2 ? Descriptor.BuildingType != ECoreOrientedConstructionBuildingType::WallForward
+            : PieceAxisOffset(Descriptor.BuildingType) == ExitSide))
+        {
+            continue;
+        }
         if ((Clear.Num() + 1) * BuildingPieceCostOf(Kind) > Materials[Kind])
         {
             break;
@@ -13089,12 +13277,17 @@ bool FCoreAthenaBotController::StartBuildingQueue(float Now, const FVector& Towa
     }
     if (Clear.Num() == 0)
     {
+        if (bAccessRamp)
+        {
+            FailAccessRamp(Now);
+        }
         BuildQueue = FCoreAthenaBotBuildingQueue();
         return false;
     }
     BuildQueue.Descriptors = MoveTemp(Clear);
     if (bClimb || bToUnstick)
     {
+        AccessRampCheck = 0.0f;
         // Its own ramps are counted from the first; the last build's are no longer the ones to go up.
         RampTurn = {};
         RampTurnEnemy = nullptr;
@@ -13208,6 +13401,10 @@ bool FCoreAthenaBotController::TickBuildingQueue(float Now)
                 StopMoving();
                 if (Now >= Deadline)
                 {
+                    if (BuildQueue.bToUnstick)
+                    {
+                        FailAccessRamp(Now);
+                    }
                     ClearBuildingQueue();
                 }
                 return true;
@@ -13227,6 +13424,10 @@ bool FCoreAthenaBotController::TickBuildingQueue(float Now)
         if (LoggedSkipped++ < 12)
         {
             UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: %s leaves out a %s of %s (its place isn't clear or it can't pay)"), *BotName, PieceName(Descriptor.BuildingType), BuildQueue.Reason);
+        }
+        if (bAdaptiveBuild && bBaseRamp && BuildQueue.bToUnstick)
+        {
+            FailAccessRamp(Now);
         }
         // The layout can change between planning and placing a bridge or a ramp.
         if ((Descriptor.BuildingType == ECoreOrientedConstructionBuildingType::Floor && Descriptor.Location[0] > 0)
@@ -13260,6 +13461,11 @@ bool FCoreAthenaBotController::TickBuildingQueue(float Now)
         // bot went back under it (3.7 log: 14 of a bot's ramps, each time still there 15 s later).
         if (BuildQueue.bToUnstick)
         {
+            if (bAdaptiveBuild && ClimbCells == 1)
+            {
+                AccessRampStartZ = Location.Z;
+                AccessRampCheck = Now + 2.5f;
+            }
             ClimbBridgeLength = static_cast<float>(ClimbCells) * BuildingCellSize + 50.0f;
         }
     }
@@ -15438,7 +15644,7 @@ static constexpr float TeleportRings[] = { 1000.0f, 1600.0f, 2200.0f, 2800.0f, 3
 static constexpr int32_t TeleportPointsPerRing = 20;
 
 // 21.40's BotUtils::IsPositionInAnyPlayerVisionCone (distance and angle only, no trace), with TeleportPlayerDistance on top.
-static bool IsPositionInAnyPlayerVisionCone(AFortGameModeAthena* GameMode, const FVector& Position)
+static bool IsPositionInAnyPlayerVisionCone(AFortGameModeAthena* GameMode, const FVector& Position, bool bChapterOne)
 {
     const float MinDot = FMath::Cos(PlayerToPhoebeAngleVisibilityConeToTeleport * 0.5f * 0.0174532925f);
     const TArray<AFortPlayerControllerAthena*>& Alive = GameMode->AlivePlayers;
@@ -15459,7 +15665,9 @@ static bool IsPositionInAnyPlayerVisionCone(AFortGameModeAthena* GameMode, const
         const float Yaw = View.Yaw * 0.0174532925f;
         const float Pitch = View.Pitch * 0.0174532925f;
         const FVector Forward(FMath::Cos(Yaw) * FMath::Cos(Pitch), FMath::Sin(Yaw) * FMath::Cos(Pitch), FMath::Sin(Pitch));
-        if (Distance < MaxDistanceToPlayerToTeleport && ToPosition.X * Forward.X + ToPosition.Y * Forward.Y + ToPosition.Z * Forward.Z > MinDot * Distance)
+        const float ForwardDistance = ToPosition | Forward;
+        if (bChapterOne ? FCoreChapterOneBotDecisions::TeleportVisible(Distance, ForwardDistance)
+                        : Distance < MaxDistanceToPlayerToTeleport && ForwardDistance > MinDot * Distance)
         {
             return true;
         }
@@ -15552,10 +15760,11 @@ void FCoreAthenaBotController::HandleTeleport(float Now)
     LastSearchTime = Now;
     UWorld* const World = GameMode->GetWorld();
     const FVector Location = LocationOf(Pawn);
+    const bool bChapterOne = Manager->UseChapterOneDecisions();
     if (TeleportPoint == 0)
     {
         // Seen, it waits where it is, however long that takes.
-        if (IsPositionInAnyPlayerVisionCone(GameMode, Location))
+        if (IsPositionInAnyPlayerVisionCone(GameMode, Location, bChapterOne))
         {
             Stop(3.0f);
             return;
@@ -15598,7 +15807,7 @@ void FCoreAthenaBotController::HandleTeleport(float Now)
             AFortPawn* const Other = Weak.Get();
             bEnemyNear = bEnemyNear || (Other && !Other->bIsDying && Manager->TeamOfPawn(reinterpret_cast<const APawn*>(Other)) != GetTeam() && (LocationOf(Other) - Spot).Size() < TeleportEnemyDistance);
         }
-        if (bEnemyNear || IsPositionInAnyPlayerVisionCone(GameMode, Spot))
+        if (bEnemyNear || IsPositionInAnyPlayerVisionCone(GameMode, Spot, bChapterOne))
         {
             continue;
         }
@@ -15610,7 +15819,13 @@ void FCoreAthenaBotController::HandleTeleport(float Now)
             UCapsuleComponent* const Capsule = static_cast<ACharacter*>(reinterpret_cast<APawn*>(Pawn))->CapsuleComponent;
             const FVector Arrival(Spot.X, Spot.Y, Spot.Z + (Capsule ? Capsule->GetScaledCapsuleHalfHeight() : 96.0f));
             const float ArrivalYaw = FMath::Atan2(Onwards.Y, Onwards.X) * 57.29578f;
-            if (!IsPositionInAnyPlayerVisionCone(GameMode, Location) && reinterpret_cast<AActor*>(Pawn)->TeleportTo(Arrival, FRotator(0.0f, ArrivalYaw, 0.0f)))
+            // Ground projection can change both height and sight angle at the final capsule centre.
+            if (bChapterOne && (!FCoreChapterOneBotDecisions::TeleportRange((Arrival - Location).Size())
+                || IsPositionInAnyPlayerVisionCone(GameMode, Arrival, true)))
+            {
+                continue;
+            }
+            if (!IsPositionInAnyPlayerVisionCone(GameMode, Location, bChapterOne) && reinterpret_cast<AActor*>(Pawn)->TeleportTo(Arrival, FRotator(0.0f, ArrivalYaw, 0.0f)))
             {
                 const FVector NewLocation = LocationOf(Pawn);
                 UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: %s was stuck for %.0f s (%s, goal %s, %d ways out tried, %d give-ups in a row on its way into the safe zone) and is teleported from (%.0f, %.0f, %.0f) to (%.0f, %.0f, %.0f), %.0f m, %s"), *BotName, StuckSeconds,
@@ -15730,7 +15945,29 @@ void FCoreAthenaBotController::TryToUnstuck(float Now)
     const bool bStuck = StuckSeconds >= (bInStorm ? TeleportStuckSecondsInStorm : TeleportStuckSeconds) && UnstuckAttempts >= (bInStorm ? 1 : 2);
     if ((bStuck || bHeldOnWayIn) && TeleportPoint < 0 && Now >= NextTeleportSearch && CanTeleport(Now))
     {
-        TeleportPoint = 0;
+        // Two clear samples on the existing stuck-check cadence. Never hold up ordinary recovery.
+        AFortGameModeAthena* GameMode = Manager->GetGameMode();
+        if (!Manager->UseChapterOneDecisions())
+        {
+            TeleportPoint = 0;
+        }
+        else if (!GameMode || IsPositionInAnyPlayerVisionCone(GameMode, Location, true))
+        {
+            TeleportClearSince = -1.0f;
+        }
+        else if (TeleportClearSince >= 0.0f && Now - TeleportClearSince >= 1.5f && Now - TeleportClearSince < 3.0f)
+        {
+            TeleportPoint = 0;
+            TeleportClearSince = -1.0f;
+        }
+        else
+        {
+            TeleportClearSince = Now;
+        }
+    }
+    else
+    {
+        TeleportClearSince = -1.0f;
     }
     const auto NoteAttempt = [&](const wchar_t* Why)
     {
