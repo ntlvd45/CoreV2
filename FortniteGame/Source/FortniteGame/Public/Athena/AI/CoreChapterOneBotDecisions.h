@@ -2,6 +2,27 @@
 
 #include <stdint.h>
 
+// Building and movement keep the full skill draw. Shooting stays near the configured lobby,
+// including when the draw lands in the top five percent.
+struct FCoreChapterOneAim
+{
+    static constexpr int32_t Level(int32_t Draw, int32_t Base)
+    {
+        const int32_t Ceiling = Base < 8 ? Base + 2 : 9;
+        return Draw < Ceiling ? Draw : Ceiling;
+    }
+
+    static constexpr float Reaction(float Seconds)
+    {
+        return Seconds < 0.19f ? 0.19f : Seconds;
+    }
+
+    static constexpr float MinErrorScale(float Rating)
+    {
+        return 0.65f - 0.25f * Rating / 3000.0f;
+    }
+};
+
 // Only an unclaimed card expires. A collected id belongs to the squad until the van consumes it.
 struct FCoreChapterOneCard
 {

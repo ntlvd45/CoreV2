@@ -1846,6 +1846,9 @@ private:
     float LastTrackTime = 0.0f;
     FVector AimError;
     float TrackingErrorMultiplier = 1.0f;
+    float AimRating = 0.0f;
+    float VerticalAimError = 0.0f;
+    float LateralAimError = 0.0f;
     float TrackingOffsetModifier = 0.0f;
     float TrackingPredictionError = 0.0f;
     float NextTrackingErrorUpdateTime = 0.0f;

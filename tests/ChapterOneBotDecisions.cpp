@@ -7,6 +7,11 @@ using Rules = FCoreChapterOneBotDecisions;
 
 static void TestPositioning()
 {
+    using Aim = FCoreChapterOneAim;
+    static_assert(Aim::Level(10, 5) == 7 && Aim::Level(2, 5) == 2 && Aim::Level(5, 5) == 5);
+    static_assert(Aim::Level(10, 10) == 9 && Aim::Level(7, 1) == 3);
+    static_assert(Aim::Reaction(0.01f) == 0.19f && Aim::Reaction(0.4f) == 0.4f);
+    static_assert(Aim::MinErrorScale(0) > Aim::MinErrorScale(3000));
     using Card = FCoreChapterOneCard;
     static_assert(Card::CanPickUp(89, 90, 180, false, true));
     static_assert(!Card::CanPickUp(90, 90, 180, false, true));

@@ -1419,11 +1419,15 @@ static FCoreAthenaBotPerceptionSkills PerceptionSkillsAt(float SkillLevel)
 
 // 11.40's AI_skill_phoebe_bot_aiming terms on Phoebe_SkillSets' Phoebe.Skill.Aiming rows, and the TrackingOffsetModifiers
 // bracket (Phoebe_AimingAccuracy) the bot's skill falls in, as UFortAthenaAIBotAimingDigestedSkillSet::Digest keeps them.
-static FCoreAthenaBotAimingSkills AimingSkillsAt(float SkillLevel)
+static FCoreAthenaBotAimingSkills AimingSkillsAt(float SkillLevel, bool bChapterOne)
 {
     FCoreAthenaBotAimingSkills Aiming;
     Aiming.TrackingReactionTime = PhoebeSkillSetValue(L"Phoebe.Skill.Aiming.TrackingReactionTime", SkillLevel, { 0.65f, 0.55f, 0.45f, 0.4f, 0.35f, 0.25f, 0.1f, 0.1f, 0.01f });
     Aiming.TrackingInterpTime = PhoebeSkillSetValue(L"Phoebe.Skill.Aiming.TrackingInterpTime", SkillLevel, { 0.25f, 0.25f, 0.25f, 0.25f, 0.2f, 0.15f, 0.1f, 0.1f, 0.01f });
+    if (bChapterOne)
+    {
+        Aiming.TrackingReactionTime = FCoreChapterOneAim::Reaction(Aiming.TrackingReactionTime);
+    }
     Aiming.MaxTrackingPredictionError = PhoebeSkillSetValue(L"Phoebe.Skill.Aiming.MaxTrackingPredictionError", SkillLevel, { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f });
     Aiming.MaxTrackingOffsetErrorMultiplier = PhoebeSkillSetValue(L"Phoebe.Skill.Aiming.MaxTrackingOffsetErrorMultiplier", SkillLevel, { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f });
     Aiming.AdjustedTrackingOffsetErrorMultiplierAgainstAIs = PhoebeSkillSetValue(L"Phoebe.Skill.Aiming.AdjustedTrackingOffsetAgainstAI", SkillLevel,
@@ -2614,8 +2618,11 @@ void FCoreAthenaBotController::InitializeSkills(int32_t Level, int32_t InSkillBa
     // 21.40's AFortAthenaAIBotController::InitializeSkills.
     AIBotSkills = FCoreAthenaBotManager::SkillsForLevel(Level);
     AIBotSkills.Perception = PerceptionSkillsAt(AIBotSkills.SkillLevel);
-    AIBotSkills.Aiming = AimingSkillsAt(AIBotSkills.SkillLevel);
-    RangedWeaponSkillsAt(AIBotSkills.SkillLevel, AIBotSkills.RangedWeaponSkills);
+    const bool bChapterOne = Manager->UseChapterOneDecisions();
+    const int32_t AimLevel = bChapterOne ? FCoreChapterOneAim::Level(Level, Manager->GetSettings().Level) : Level;
+    AimRating = AimLevel == Level ? AIBotSkills.SkillLevel : FCoreAthenaBotManager::SkillsForLevel(AimLevel).SkillLevel;
+    AIBotSkills.Aiming = AimingSkillsAt(AimRating, bChapterOne);
+    RangedWeaponSkillsAt(AimRating, AIBotSkills.RangedWeaponSkills);
     for (int32_t Entry = 0; Entry < static_cast<int32_t>(UE_ARRAY_COUNT(PhoebeHealthItems)); ++Entry)
     {
         AIBotSkills.HealthItemsUseThresholds[Entry] = PhoebeSkillSetValue(PhoebeHealthItems[Entry].ThresholdRow, AIBotSkills.SkillLevel, PhoebeHealthItems[Entry].Threshold1140);
@@ -7772,6 +7779,10 @@ bool FCoreAthenaBotController::RangeAttack(float Now)
         TargetSamples.Reset();
         TargetAcquiredTime = Now;
         TargetSightReactionTime = RollWithDeviation(AIBotSkills.Perception.SightReactionTime, AIBotSkills.Perception.SightRandomDeviation);
+        if (Manager->UseChapterOneDecisions() && bArmed)
+        {
+            TargetSightReactionTime = FCoreChapterOneAim::Reaction(TargetSightReactionTime);
+        }
         BurstUntil = 0.0f;
         LastTrackTime = Now;
         // Epic's threat info starts its combat-start window when the bot engages (Core's: when it takes the target on).
@@ -7838,9 +7849,10 @@ bool FCoreAthenaBotController::RangeAttack(float Now)
     {
         const FCoreAthenaBotWeapon* const Held = !bPickaxeEquipped && EquippedIndex >= 0 && EquippedIndex < WeaponList.Num() ? &WeaponList[EquippedIndex] : nullptr;
         const float MaxOffsetError = MaxWeaponTrackingOffsetError(Held ? Held->Type : ECoreAthenaBotWeaponType::Other, bPickaxeEquipped, bTargeting, Distance);
-        const float Offset = MaxOffsetError * TrackingOffsetModifier * FMath::Min(Distance, 550.0f) / 550.0f;
+        const float Scale = bPickaxeEquipped ? 0.0f : FMath::Min(Distance / 850.0f, 1.0f);
+        const float Offset = MaxOffsetError * TrackingOffsetModifier * FMath::Min(Distance, 550.0f) / 550.0f + LateralAimError * Scale;
         const FVector Toward = Direction2D(Location, TrackedTargetLocation);
-        AimError = FVector(-Toward.Y * Offset, Toward.X * Offset, 0.0f);
+        AimError = FVector(-Toward.Y * Offset, Toward.X * Offset, VerticalAimError * Scale);
     }
     FaceTowards(FVector(TrackedTargetLocation.X, TrackedTargetLocation.Y, TrackedTargetLocation.Z + 20.0f) + AimError, Now, 0.5f);
     // Firing into a wall cannot refresh sight. Reacquiring the player still takes reaction time.
@@ -10613,7 +10625,18 @@ void FCoreAthenaBotController::UpdateTrackingError(AFortPawn* Target, float Now,
     {
         TrackingErrorMultiplier *= Aiming.TargetAcquisitionRate;
     }
-    TrackingErrorMultiplier = FMath::Clamp(TrackingErrorMultiplier, Aiming.MaxTrackingOffsetErrorMultiplier * 0.05f, Aiming.MaxTrackingOffsetErrorMultiplier);
+    // Hold each correction for one tracking interval. Per-frame jitter would depend on server FPS.
+    const bool bHuman = bPlayerTarget && Manager->UseChapterOneDecisions();
+    const float Floor = bHuman ? FCoreChapterOneAim::MinErrorScale(AimRating) : 0.05f;
+    TrackingErrorMultiplier = FMath::Clamp(TrackingErrorMultiplier, Aiming.MaxTrackingOffsetErrorMultiplier * Floor, Aiming.MaxTrackingOffsetErrorMultiplier);
+    VerticalAimError = LateralAimError = 0.0f;
+    if (bHuman)
+    {
+        const float Error = 1.0f - AimRating / 6000.0f;
+        TrackingPredictionError += RandomRange(-0.12f, 0.06f) * Error;
+        LateralAimError = RandomRange(-55.0f, 55.0f) * Error;
+        VerticalAimError = RandomRange(-32.0f, 24.0f) * Error;
+    }
 
     // ETrackingOffsetModifierCurve (11.50 0xFFFF80089A3489F0): against a player, CombatStart while the combat-start window
     // lasts, then TargetLowHealthThreshold while their health is under the bracket's threshold; Default otherwise.
